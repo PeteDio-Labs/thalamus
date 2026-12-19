@@ -105,6 +105,25 @@ describe("the coding lease", () => {
     await cx.tick();
     expect(calls.length).toBe(1);
   });
+  test("an unload that fails is retried on the next tick", async () => {
+    let up = false;
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(url);
+      if (!up) throw new Error("down");
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const { cx, advance } = pool({ fetchImpl });
+    const end = cx.begin();
+    await cx.tick();
+    end();
+    advance(61_000);
+    await cx.tick();
+    up = true;
+    await cx.tick();
+    await cx.tick();
+    expect(calls.length).toBe(2);
+  });
   test("a forced normal mode does not unload a coder that is serving a request", async () => {
     const calls: string[] = [];
     const fetchImpl = (async (url: string) => (calls.push(url), new Response("{}"))) as unknown as typeof fetch;
@@ -315,6 +334,42 @@ describe("the coding door", () => {
     expect(res.status).toBe(502);
     expect(a.tracker.calls(1)[0].result).toBe("error");
     expect(a.cx.coderInflight).toBe(0);
+  });
+  test("a stream longer than the total limit is not cut, because only the idle timer watches a stream", async () => {
+    const f = (async () => {
+      const body = new ReadableStream({
+        async start(c) {
+          for (let i = 0; i < 4; i++) {
+            c.enqueue(new TextEncoder().encode(`data: {"choices":[]}\n\n`));
+            await Bun.sleep(25);
+          }
+          c.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    const a = app(f, { coderIdleMs: 200, coderTotalMs: 50 });
+    const res = await post(a, { stream: true, messages: [{ role: "user", content: "hi" }] });
+    expect((await res.text()).split("data:").length - 1).toBe(4);
+    expect(a.tracker.calls(1)[0].result).toBe("ok");
+  });
+  test("a slow reply that is not streamed is allowed past the idle limit", async () => {
+    const f = (async () => {
+      await Bun.sleep(60);
+      return Response.json({ usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    }) as unknown as typeof fetch;
+    const a = app(f, { coderIdleMs: 200, coderTotalMs: 2000 });
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] })).status).toBe(200);
+  });
+  test("a non-streamed reply that outlasts the total limit is a 502", async () => {
+    const f = ((_u: string, init?: RequestInit) => new Promise((_r, rej) => init?.signal?.addEventListener("abort", () => rej(init.signal?.reason)))) as unknown as typeof fetch;
+    const a = app(f, { coderIdleMs: 5000, coderTotalMs: 40 });
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] })).status).toBe(502);
+    expect(a.cx.coderInflight).toBe(0);
+  });
+  test("a bearer with a multibyte character is a 401, not a 500", async () => {
+    const a = app((async () => new Response("{}")) as unknown as typeof fetch);
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] }, "é".repeat(TOKEN.length))).status).toBe(401);
   });
   test("rejects a body with no messages", async () => {
     const a = app((async () => new Response("{}")) as unknown as typeof fetch);

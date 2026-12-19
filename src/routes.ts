@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Gateway, LinkStatus, Tracker } from "./llm";
 import type { Cortex, Override } from "./cortex/cortex";
 import type { CoderAuth } from "./cortex/openai";
@@ -21,8 +21,9 @@ const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 function bearerOk(req: Request, expected: string): boolean {
   const got = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!expected || got.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(got), Buffer.from(expected));
+  if (!expected) return false;
+  // Digests have one length whatever the header holds, so a multibyte token cannot make timingSafeEqual throw.
+  return timingSafeEqual(createHash("sha256").update(got).digest(), createHash("sha256").update(expected).digest());
 }
 
 /** POST /v1/ask. Unknown fields are refused. The reply carries the audit record, not only the text. */

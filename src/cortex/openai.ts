@@ -36,8 +36,9 @@ function callerFor(req: Request, auth: CoderAuth): string | null {
   if (!got) return null;
   let found: string | null = null;
   // Compare against every token, so the time taken does not say which one matched.
+  const g = createHash('sha256').update(got).digest();
   for (const [tok, name] of auth.tokens) {
-    if (tok.length === got.length && timingSafeEqual(Buffer.from(tok), Buffer.from(got))) found = name;
+    if (timingSafeEqual(createHash('sha256').update(tok).digest(), g)) found = name;
   }
   return found;
 }
@@ -90,7 +91,7 @@ export async function handleCompletions(req: Request, cortex: Cortex, tracker: T
   }
   const end = cortex.begin();
   const started = Date.now();
-  const body = JSON.stringify({ ...b, model: target.model, ...(stream ? { stream_options: { ...(b.stream_options as object | undefined), include_usage: true } } : {}) });
+  const body = JSON.stringify({ ...b, model: target.model, ...(stream ? { stream_options: { ...(b.stream_options && typeof b.stream_options === 'object' && !Array.isArray(b.stream_options) ? b.stream_options : {}), include_usage: true } } : {}) });
   // Our own abort sits beside the client's, so a lane that accepts the request and then stalls cannot hold the lease open.
   const ac = new AbortController();
   const signal = AbortSignal.any([req.signal, ac.signal]);
@@ -113,6 +114,10 @@ export async function handleCompletions(req: Request, cortex: Cortex, tracker: T
     record({ result: 'error', latencyMs: Date.now() - started, error: `${neverSent(e) ? 'lane unreachable: ' : ''}${(signal.reason instanceof Error ? signal.reason : (e as Error)).message.slice(0, 160)}` });
     return Response.json({ error: { message: 'the coder lane did not answer', type: 'server_error' } }, { status: 502 });
   }
+  // Headers are in. A stream is watched by the idle timer alone, so a long coding session is not cut at the total limit.
+  // A reply that is not streamed has no chunks to watch, so the total limit alone governs it.
+  if (upstream.ok && stream) clearTimeout(total);
+  else clearTimeout(idle);
   const usageOf = (j: { usage?: { prompt_tokens?: number; completion_tokens?: number } } | undefined) => ({ tokensIn: j?.usage?.prompt_tokens ?? 0, tokensOut: j?.usage?.completion_tokens ?? 0 });
   if (!upstream.ok || !stream) {
     let text: string;

@@ -162,11 +162,13 @@ export class Cortex {
     const m = this.mode();
     // A forced `normal` can arrive while a coder request runs. Unloading then would drop a model that is serving it.
     if (this.lastMode === 'coding' && m === 'normal' && this.inflight === 0) {
-      await Promise.all(
+      const results = await Promise.all(
         this.lanes
           .filter((l) => l.models.coder)
-          .map((l) => this.f(`${l.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: l.models.coder, keep_alive: 0 }), signal: AbortSignal.timeout(5000) }).catch(() => undefined)),
+          .map((l) => this.f(`${l.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: l.models.coder, keep_alive: 0 }), signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false)),
       );
+      // A failed unload is retried on the next tick, so a lane that was down does not keep the coder loaded.
+      if (results.some((ok) => !ok)) return;
     }
     if (m === 'normal' && this.inflight > 0) return;
     this.lastMode = m;

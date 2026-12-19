@@ -63,7 +63,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     providers.ollama!.call = cortexProvider(cortex);
   }
   const { auth: coderAuth, skipped: coderSkipped } = parseCoderTokens(env.LLM_CODER_TOKENS);
-  if (coderSkipped) console.warn(`LLM_CODER_TOKENS: skipped ${coderSkipped} malformed entries (name=token, token 24+ chars)`);
+  if (coderSkipped) throw new ConfigError(`LLM_CODER_TOKENS has ${coderSkipped} malformed entries (each must be name=token, with a token of 24 or more characters)`);
   if (coderAuth.tokens.size && !cortex) throw new ConfigError('LLM_CODER_TOKENS needs LLM_CORTEX_LANES');
   let source: VaultKeySource | null = null;
   if (enabled) {
