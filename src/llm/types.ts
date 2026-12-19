@@ -50,6 +50,8 @@ export interface CallRecord {
   latencyMs: number;
   result: CallResult;
   error?: string;
+  /** The Cortex lane that served the call. Absent when Cortex is off. */
+  lane?: string;
 }
 
 export interface ProviderReply {
@@ -57,6 +59,9 @@ export interface ProviderReply {
   /** Ollama's reply message, with any tool_calls, for a chat request. */
   message?: Record<string, unknown>;
   doneReason?: string;
+  /** The Cortex lane and model that answered, when Cortex is on. */
+  lane?: string;
+  model?: string;
   tokensIn: number;
   tokensOut: number;
   /** Anthropic prompt-cache tokens. `tokensIn` excludes them. Absent means none. */

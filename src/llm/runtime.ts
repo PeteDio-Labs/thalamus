@@ -10,6 +10,10 @@ import { Tracker } from './tracker';
 import { anthropicProvider, ollamaProvider, type Effort } from './providers';
 import { KeyHolder, VaultKeySource } from './keys';
 import { LinkMonitor } from './links';
+import { ConfigError } from '../config';
+import { Cortex, parseLanes } from '../cortex/cortex';
+import { cortexProvider } from '../cortex/provider';
+import { parseCoderTokens, type CoderAuth } from '../cortex/openai';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
@@ -23,6 +27,9 @@ export interface Runtime {
   tracker: Tracker;
   holder: KeyHolder;
   links: LinkMonitor;
+  /** The GPU pool. Absent when LLM_CORTEX_LANES is unset, and the gateway keeps its one Ollama lane. */
+  cortex?: Cortex;
+  coderAuth: CoderAuth;
   capUsd: number;
   /** Starts the Vault key loader and the link monitor. Returns a stop function. */
   start: () => () => void;
@@ -46,6 +53,18 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
       timeoutMs: num(env.LLM_OLLAMA_TIMEOUT_MS, 60_000),
     },
   };
+  // Cortex (PET-1066): a pool of lanes behind the `ollama` provider. A bad LLM_CORTEX_LANES stops startup.
+  const lanesRaw = env.LLM_CORTEX_LANES?.trim();
+  let cortex: Cortex | undefined;
+  if (lanesRaw) {
+    const idleMs = num(env.LLM_CODING_IDLE_MS, 600_000);
+    if (idleMs < 1000) throw new ConfigError('LLM_CODING_IDLE_MS must be at least 1000');
+    cortex = new Cortex(parseLanes(lanesRaw), { idleMs });
+    providers.ollama!.call = cortexProvider(cortex);
+  }
+  const { auth: coderAuth, skipped: coderSkipped } = parseCoderTokens(env.LLM_CODER_TOKENS);
+  if (coderSkipped) console.warn(`LLM_CODER_TOKENS: skipped ${coderSkipped} malformed entries (name=token, token 24+ chars)`);
+  if (coderAuth.tokens.size && !cortex) throw new ConfigError('LLM_CODER_TOKENS needs LLM_CORTEX_LANES');
   let source: VaultKeySource | null = null;
   if (enabled) {
     const effortRaw = env.LLM_ANTHROPIC_EFFORT || 'low';
@@ -81,11 +100,13 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   const start = () => {
     const stopKeys = source && env.LLM_VAULT_ADDR ? source.start(holder) : () => {};
     const stopLinks = links.start();
+    const stopCortex = cortex ? cortex.start() : () => {};
     return () => {
       stopKeys();
       stopLinks();
+      stopCortex();
     };
   };
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, capUsd, start };
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, cortex, coderAuth, capUsd, start };
   return rt;
 }

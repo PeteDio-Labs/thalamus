@@ -1,5 +1,6 @@
 import { AuthError, type Verifier } from "./auth";
-import { handleAsk, handleChat, type Llm } from "./routes";
+import { handleAsk, handleChat, handleMode, type Llm } from "./routes";
+import { handleCompletions } from "./cortex/openai";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
 export type Checks = Record<string, () => Promise<boolean>>;
@@ -11,10 +12,12 @@ export interface Deps {
   checks?: Checks;
   /** The model gateway. Without it the llm routes answer 404. */
   llm?: Llm;
+  /** Used by the coder route to reach a lane. Tests pass a fake. */
+  fetchImpl?: typeof fetch;
 }
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
-export function createApp({ verifier, checks = {}, llm }: Deps) {
+export function createApp({ verifier, checks = {}, llm, fetchImpl }: Deps) {
   return async function handle(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
 
@@ -44,6 +47,10 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
 
     if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
 
+    // The coding door (Cortex): OpenAI-shaped, with its own per-caller bearer, for Qwen Code and similar CLIs.
+    if (llm?.cortex && llm.coderAuth && pathname === "/v1/chat/completions" && req.method === "POST") return handleCompletions(req, llm.cortex, llm.tracker, llm.coderAuth, fetchImpl);
+    if (llm?.cortex && pathname === "/v1/mode" && req.method === "POST") return handleMode(req, llm);
+
     // Everything else needs a verified Cloudflare Access JWT.
     try {
       const claims = await verifier.verify(req.headers.get("cf-access-jwt-assertion"));
@@ -53,6 +60,7 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
         const calls = llm.tracker.calls(limit);
         return Response.json({ examined: calls.length, calls });
       }
+      if (llm?.cortex && pathname === "/api/llm/cortex") return Response.json(llm.cortex.status());
       if (llm && pathname === "/api/llm/usage") {
         return Response.json({ ...llm.tracker.usage(), capUsd: llm.capUsd, queueDepth: llm.gateway.depth(), links: llm.links?.() ?? null });
       }

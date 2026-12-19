@@ -109,7 +109,7 @@ export class Gateway {
           const cacheRead = r.cacheReadTokens ?? 0;
           const cacheWrite = r.cacheWriteTokens ?? 0;
           const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
-          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
+          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started, ...(r.model ? { model: r.model } : {}), ...(r.lane ? { lane: r.lane } : {}) }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
           // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.

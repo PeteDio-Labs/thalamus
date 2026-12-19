@@ -11,13 +11,15 @@ try {
     aud: config.accessAud,
     fetchJwks: createJwksFetcher(config.teamDomain),
   });
-  const { gateway, tracker, links, capUsd, start } = await getLlm();
+  const { gateway, tracker, links, cortex, coderAuth, capUsd, start } = await getLlm();
   const llm = {
     gateway,
     tracker,
     askToken: process.env.LLM_ASK_TOKEN ?? "",
     capUsd,
     links: () => links.last,
+    cortex,
+    coderAuth,
   };
   if (!llm.askToken) console.warn("LLM_ASK_TOKEN is not set: POST /v1/ask refuses every request");
   const ollamaUrl = (process.env.LLM_OLLAMA_URL || "http://192.168.50.246:11434").replace(/\/$/, "");

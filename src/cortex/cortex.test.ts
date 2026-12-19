@@ -1,0 +1,282 @@
+import { describe, expect, test } from "bun:test";
+import { ConfigError } from "../config";
+import { Gateway, Tracker } from "../llm";
+import { createApp } from "../app";
+import { Cortex, needFor, neverSent, parseLanes, type LaneConfig } from "./cortex";
+import { cortexProvider } from "./provider";
+import { parseCoderTokens } from "./openai";
+
+const LANES: LaneConfig[] = [
+  { id: "laptop", url: "http://laptop:11434", role: "boost", models: { short: "qwen3-gpu:14b", long: "qwen3:8b", coder: "coder:14b" } },
+  { id: "floor", url: "http://floor:11434", role: "floor", models: { short: "qwen3:8b" } },
+];
+const JSON_LANES = JSON.stringify(LANES);
+
+function pool(over: { idleMs?: number; fetchImpl?: typeof fetch } = {}) {
+  let t = 1_000_000;
+  const cx = new Cortex(LANES, { idleMs: 60_000, now: () => t, ...over });
+  return { cx, advance: (ms: number) => (t += ms) };
+}
+
+describe("parseLanes fails closed", () => {
+  test("a good list parses", () => expect(parseLanes(JSON_LANES).map((l) => l.id)).toEqual(["laptop", "floor"]));
+  test("bad JSON, an empty list, a duplicate id and a bad url all throw ConfigError", () => {
+    expect(() => parseLanes("nope")).toThrow(ConfigError);
+    expect(() => parseLanes("[]")).toThrow(ConfigError);
+    expect(() => parseLanes(JSON.stringify([LANES[1], LANES[1]]))).toThrow(ConfigError);
+    expect(() => parseLanes(JSON.stringify([{ ...LANES[1], url: "floor:11434" }]))).toThrow(ConfigError);
+  });
+  test("a pool with no floor lane throws, because coding mode would leave Reflex nowhere to go", () => {
+    expect(() => parseLanes(JSON.stringify([LANES[0]]))).toThrow(ConfigError);
+  });
+  test("a lane with no usable model throws", () => {
+    expect(() => parseLanes(JSON.stringify([LANES[1], { id: "x", url: "http://x:1", role: "boost", models: {} }]))).toThrow(ConfigError);
+  });
+});
+
+describe("plan", () => {
+  test("normal mode puts the boost lane first, then the floor", () => {
+    const { cx } = pool();
+    expect(cx.plan("short").map((c) => `${c.lane.id}:${c.model}`)).toEqual(["laptop:qwen3-gpu:14b", "floor:qwen3:8b"]);
+    expect(cx.plan("long").map((c) => `${c.lane.id}:${c.model}`)).toEqual(["laptop:qwen3:8b", "floor:qwen3:8b"]);
+  });
+  test("a coder request goes only to a lane that holds a coder", () => {
+    expect(pool().cx.plan("coder").map((c) => c.lane.id)).toEqual(["laptop"]);
+  });
+  test("a down lane sorts after the lanes that are up", () => {
+    const { cx } = pool();
+    cx.health.set("laptop", { up: false, at: 1 });
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor", "laptop"]);
+  });
+  test("coding mode sends everything else to the floor lane only", () => {
+    const { cx } = pool();
+    cx.begin();
+    expect(cx.mode()).toBe("coding");
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor"]);
+    expect(cx.plan("long").map((c) => c.lane.id)).toEqual(["floor"]);
+    expect(cx.plan("coder").map((c) => c.lane.id)).toEqual(["laptop"]);
+  });
+});
+
+describe("the coding lease", () => {
+  test("stays open while a request runs, then for the idle window, then ends", () => {
+    const { cx, advance } = pool();
+    const end = cx.begin();
+    advance(10 * 60_000);
+    expect(cx.mode()).toBe("coding");
+    end();
+    advance(59_000);
+    expect(cx.mode()).toBe("coding");
+    advance(2_000);
+    expect(cx.mode()).toBe("normal");
+  });
+  test("ending a request twice does not drive the count below zero", () => {
+    const { cx } = pool();
+    const end = cx.begin();
+    end();
+    end();
+    expect(cx.coderInflight).toBe(0);
+  });
+  test("an override beats the lease, and auto hands the pool back", () => {
+    const { cx, advance } = pool();
+    cx.setOverride("coding", 5);
+    expect(cx.mode()).toBe("coding");
+    advance(6 * 60_000);
+    expect(cx.mode()).toBe("normal");
+    cx.begin();
+    cx.setOverride("normal", 5);
+    expect(cx.mode()).toBe("normal");
+    cx.setOverride("auto");
+    expect(cx.mode()).toBe("coding");
+  });
+  test("when coding ends, tick unloads the coder from the boost lane", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push(`${url} ${init?.body ?? ""}`);
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const { cx, advance } = pool({ fetchImpl });
+    const end = cx.begin();
+    await cx.tick();
+    end();
+    advance(61_000);
+    await cx.tick();
+    expect(calls).toEqual([`http://laptop:11434/api/generate {"model":"coder:14b","keep_alive":0}`]);
+    await cx.tick();
+    expect(calls.length).toBe(1);
+  });
+  test("probe marks a lane down on a refused connection and up on an answer", async () => {
+    const fetchImpl = (async (url: string) => {
+      if (url.startsWith("http://laptop")) throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const { cx } = pool({ fetchImpl });
+    await cx.probe();
+    expect(cx.health.get("laptop")?.up).toBe(false);
+    expect(cx.health.get("floor")?.up).toBe(true);
+  });
+});
+
+describe("neverSent and needFor", () => {
+  test("a refused or unreachable host never sent; a timeout or reset might have", () => {
+    expect(neverSent(Object.assign(new Error("x"), { code: "ConnectionRefused" }))).toBe(true);
+    expect(neverSent(new Error("connect EHOSTUNREACH 1.2.3.4"))).toBe(true);
+    expect(neverSent(Object.assign(new Error("timed out"), { name: "TimeoutError" }))).toBe(false);
+    expect(neverSent(new Error("socket hang up ECONNRESET"))).toBe(false);
+  });
+  test("a long prompt or a numCtx over 8K needs the long lane", () => {
+    expect(needFor(1000)).toBe("short");
+    expect(needFor(30_000)).toBe("long");
+    expect(needFor(10, 16384)).toBe("long");
+  });
+});
+
+describe("cortexProvider", () => {
+  const req = { caller: "kuma-triage", provider: "ollama" as const, prompt: "hi" };
+  const ok = () => new Response(JSON.stringify({ message: { content: "ok" }, prompt_eval_count: 3, eval_count: 2 }));
+  test("uses the boost lane in normal mode and names the lane and model that answered", async () => {
+    const urls: string[] = [];
+    const f = (async (u: string) => (urls.push(u), ok())) as unknown as typeof fetch;
+    const r = await cortexProvider(pool().cx, f)(req, new AbortController().signal);
+    expect(urls).toEqual(["http://laptop:11434/api/chat"]);
+    expect([r.lane, r.model]).toEqual(["laptop", "qwen3-gpu:14b"]);
+  });
+  test("falls to the floor lane when the boost lane refuses the connection", async () => {
+    const f = (async (u: string) => {
+      if (u.includes("laptop")) throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+      return ok();
+    }) as unknown as typeof fetch;
+    const r = await cortexProvider(pool().cx, f)(req, new AbortController().signal);
+    expect(r.lane).toBe("floor");
+  });
+  test("a timeout on the boost lane propagates and does not run the request on the floor", async () => {
+    const urls: string[] = [];
+    const f = (async (u: string) => {
+      urls.push(u);
+      throw Object.assign(new Error("aborted"), { name: "TimeoutError" });
+    }) as unknown as typeof fetch;
+    await expect(cortexProvider(pool().cx, f)(req, new AbortController().signal)).rejects.toThrow("aborted");
+    expect(urls.length).toBe(1);
+  });
+  test("in coding mode a Reflex request goes to the floor lane", async () => {
+    const { cx } = pool();
+    cx.begin();
+    const urls: string[] = [];
+    const f = (async (u: string) => (urls.push(u), ok())) as unknown as typeof fetch;
+    await cortexProvider(cx, f)(req, new AbortController().signal);
+    expect(urls).toEqual(["http://floor:11434/api/chat"]);
+  });
+  test("a long prompt asks for a 32K context on the lane that answers", async () => {
+    let body = "";
+    const f = (async (_u: string, init?: RequestInit) => ((body = String(init?.body)), ok())) as unknown as typeof fetch;
+    await cortexProvider(pool().cx, f)({ ...req, prompt: "x".repeat(30_000) }, new AbortController().signal);
+    expect(JSON.parse(body).options.num_ctx).toBe(32768);
+    expect(JSON.parse(body).model).toBe("qwen3:8b");
+  });
+});
+
+describe("the coding door", () => {
+  const TOKEN = "t".repeat(24) + "qc";
+  const { auth } = parseCoderTokens(`qwen-code=${TOKEN}`);
+  const verifier = { verify: async () => ({}) } as never;
+  function app(fetchImpl: typeof fetch) {
+    const { cx } = pool();
+    const tracker = new Tracker({ line: () => {} });
+    const llm = { gateway: new Gateway({ providers: {}, tracker, hostedMonthlyCapUsd: 1 }), tracker, askToken: "ask-token-ask-token-ask-token", capUsd: 1, cortex: cx, coderAuth: auth };
+    return { cx, tracker, handle: createApp({ verifier, llm, fetchImpl }) };
+  }
+  const post = (a: ReturnType<typeof app>, body: unknown, token: string | null = TOKEN) =>
+    a.handle(new Request("http://x/v1/chat/completions", { method: "POST", headers: { ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }));
+
+  test("refuses a missing, wrong or malformed token", async () => {
+    const a = app((async () => new Response("{}")) as unknown as typeof fetch);
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] }, null)).status).toBe(401);
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] }, "wrong")).status).toBe(401);
+    expect(parseCoderTokens("a=short").skipped).toBe(1);
+    expect(parseCoderTokens(undefined).auth.tokens.size).toBe(0);
+  });
+  test("forwards to the coder lane with the lane's model, opens the lease, and audits the call", async () => {
+    let sent: Record<string, unknown> = {};
+    let url = "";
+    const f = (async (u: string, init?: RequestInit) => {
+      url = u;
+      sent = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ message: { content: "done" } }], usage: { prompt_tokens: 40, completion_tokens: 7 } });
+    }) as unknown as typeof fetch;
+    const a = app(f);
+    const res = await post(a, { model: "gpt-4", messages: [{ role: "user", content: "hi" }] });
+    expect(res.status).toBe(200);
+    expect(url).toBe("http://laptop:11434/v1/chat/completions");
+    expect(sent.model).toBe("coder:14b");
+    expect(a.cx.mode()).toBe("coding");
+    const [rec] = a.tracker.calls(1);
+    expect([rec.caller, rec.result, rec.lane, rec.model, rec.tokensIn, rec.tokensOut]).toEqual(["qwen-code", "ok", "laptop", "coder:14b", 40, 7]);
+    expect(JSON.stringify(rec)).not.toContain("hi");
+  });
+  test("streams the lane's bytes through unchanged and audits the final usage chunk", async () => {
+    const sse = `data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":5}}\n\ndata: [DONE]\n\n`;
+    let sent: Record<string, unknown> = {};
+    const f = (async (_u: string, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body));
+      return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    const a = app(f);
+    const res = await post(a, { stream: true, messages: [{ role: "user", content: "hi" }] });
+    expect(await res.text()).toBe(sse);
+    expect((sent.stream_options as { include_usage: boolean }).include_usage).toBe(true);
+    const [rec] = a.tracker.calls(1);
+    expect([rec.result, rec.tokensIn, rec.tokensOut, rec.responseChars]).toEqual(["ok", 11, 5, sse.length]);
+    expect(a.cx.coderInflight).toBe(0);
+  });
+  test("a down coder lane is a 503 that names the reason, and the lease does not open", async () => {
+    const a = app((async () => new Response("{}")) as unknown as typeof fetch);
+    a.cx.health.set("laptop", { up: false, at: 1 });
+    const res = await post(a, { messages: [{ role: "user", content: "hi" }] });
+    expect(res.status).toBe(503);
+    expect(a.cx.mode()).toBe("normal");
+    expect(a.tracker.calls(1)[0].result).toBe("error");
+  });
+  test("a refused connection is a 502, and the lease still ends", async () => {
+    const f = (async () => {
+      throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+    }) as unknown as typeof fetch;
+    const a = app(f);
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] })).status).toBe(502);
+    expect(a.cx.coderInflight).toBe(0);
+  });
+  test("a third request in flight is a 429", async () => {
+    const a = app((async () => new Response("{}")) as unknown as typeof fetch);
+    a.cx.begin();
+    a.cx.begin();
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] })).status).toBe(429);
+  });
+  test("rejects a body with no messages", async () => {
+    const a = app((async () => new Response("{}")) as unknown as typeof fetch);
+    expect((await post(a, { messages: [] })).status).toBe(400);
+  });
+});
+
+describe("/v1/mode", () => {
+  const verifier = { verify: async () => ({}) } as never;
+  function setup() {
+    const { cx } = pool();
+    const tracker = new Tracker({ line: () => {} });
+    const llm = { gateway: new Gateway({ providers: {}, tracker, hostedMonthlyCapUsd: 1 }), tracker, askToken: "ask-token-ask-token-ask-token", capUsd: 1, cortex: cx };
+    const post = (body: unknown, token = llm.askToken) => createApp({ verifier, llm })(new Request("http://x/v1/mode", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
+    return { cx, post };
+  }
+  test("forces coding mode and hands it back", async () => {
+    const { cx, post } = setup();
+    expect((await post({ mode: "coding", minutes: 30 })).status).toBe(200);
+    expect(cx.mode()).toBe("coding");
+    await post({ mode: "auto" });
+    expect(cx.mode()).toBe("normal");
+  });
+  test("refuses a wrong token, an unknown mode, an unknown field and a bad length", async () => {
+    const { post } = setup();
+    expect((await post({ mode: "coding" }, "nope")).status).toBe(401);
+    expect((await post({ mode: "gaming" })).status).toBe(400);
+    expect((await post({ mode: "coding", x: 1 })).status).toBe(400);
+    expect((await post({ mode: "coding", minutes: 9999 })).status).toBe(400);
+  });
+});

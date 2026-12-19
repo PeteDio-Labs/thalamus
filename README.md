@@ -46,6 +46,29 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
 | `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
 
+### Cortex: the GPU pool (`src/cortex/`)
+
+Cortex puts several Ollama lanes behind the `ollama` provider (PET-1066). It is off until `LLM_CORTEX_LANES` is set, and then `/v1/ask` and `/v1/chat` pick a lane for each call. A lane is one Ollama endpoint on one card. It has a role, `boost` (preferred) or `floor` (always serves), and a model per need: `short` (the default), `long` (a prompt over about 6,000 tokens or a `numCtx` over 8K, run at 32K context) and `coder`.
+
+| Mode | Where a request goes |
+|---|---|
+| `normal` | The boost lane first, then the floor lane. A lane that is down sorts last. |
+| `coding` | Only the floor lane, because the boost lane holds the coder. A coder request goes to a lane that has a `coder` model. |
+
+A request to `POST /v1/chat/completions` opens a coding lease. The lease stays open while a coder request runs and for `LLM_CODING_IDLE_MS` after the last one ends. When it ends, Cortex asks the boost lane to unload the coder, so the 14B loads at once. A fallback to the next lane happens only when the failure proves the request never left (a refused or unreachable connection). A timeout propagates, as it does for every client of this gateway.
+
+| Route | Auth | Use |
+|---|---|---|
+| `POST /v1/chat/completions` | bearer from `LLM_CODER_TOKENS` | OpenAI-shaped, with streaming and tool calls, for Qwen Code and similar CLIs. The lane's own OpenAI endpoint serves it. The caller cannot pick the model or lane. The body is capped at 2 MB, with two requests in flight. Each call writes one audit record with its lane, model and tokens. |
+| `POST /v1/mode` | bearer `LLM_ASK_TOKEN` | Force `coding` or `normal` for 1 to 480 minutes, or send `auto`. |
+| `GET /api/llm/cortex` | Access JWT | Mode, lease end, override, and each lane's health. |
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LLM_CORTEX_LANES` | unset (Cortex off) | A JSON array of lanes: `{"id":"laptop","url":"http://192.168.50.182:11434","role":"boost","models":{"short":"qwen3-gpu:14b","long":"qwen3:8b","coder":"qwen2.5-coder:14b"}}`. It needs a `floor` lane with a `short` model. A malformed list stops startup. |
+| `LLM_CODER_TOKENS` | none | `name=token,name2=token2`. A token is at least 24 characters. With none set, the coder route refuses every request. It needs `LLM_CORTEX_LANES`. |
+| `LLM_CODING_IDLE_MS` | `600000` | How long the lease stays open after the last coder request. |
+
 ### The hosted key
 
 With the flag on, the gateway starts without a key and asks Vault for it. Vault seals every night around 02:45, so a failed read is normal: the gateway keeps any key it already holds, records why the read failed, and retries every minute until it has one, then refreshes every six hours. Until a key loads, a hosted call returns an error record that names Vault. The key stays in memory. It is never logged, never in an audit record and never in a link report.
