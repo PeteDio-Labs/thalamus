@@ -14,10 +14,13 @@ export interface Deps {
   llm?: Llm;
   /** Used by the coder route to reach a lane. Tests pass a fake. */
   fetchImpl?: typeof fetch;
+  /** Coder route timeouts in ms. Tests shorten them. */
+  coderIdleMs?: number;
+  coderTotalMs?: number;
 }
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
-export function createApp({ verifier, checks = {}, llm, fetchImpl }: Deps) {
+export function createApp({ verifier, checks = {}, llm, fetchImpl, coderIdleMs, coderTotalMs }: Deps) {
   return async function handle(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
 
@@ -48,7 +51,7 @@ export function createApp({ verifier, checks = {}, llm, fetchImpl }: Deps) {
     if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
 
     // The coding door (Cortex): OpenAI-shaped, with its own per-caller bearer, for Qwen Code and similar CLIs.
-    if (llm?.cortex && llm.coderAuth && pathname === "/v1/chat/completions" && req.method === "POST") return handleCompletions(req, llm.cortex, llm.tracker, llm.coderAuth, fetchImpl);
+    if (llm?.cortex && llm.coderAuth && pathname === "/v1/chat/completions" && req.method === "POST") return handleCompletions(req, llm.cortex, llm.tracker, llm.coderAuth, fetchImpl, coderIdleMs, coderTotalMs);
     if (llm?.cortex && pathname === "/v1/mode" && req.method === "POST") return handleMode(req, llm);
 
     // Everything else needs a verified Cloudflare Access JWT.

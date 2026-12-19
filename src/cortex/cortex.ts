@@ -160,13 +160,15 @@ export class Cortex {
   /** When coding ends, ask each lane that holds a coder to drop it, so the next 14B request loads at once. */
   async tick(): Promise<void> {
     const m = this.mode();
-    if (this.lastMode === 'coding' && m === 'normal') {
+    // A forced `normal` can arrive while a coder request runs. Unloading then would drop a model that is serving it.
+    if (this.lastMode === 'coding' && m === 'normal' && this.inflight === 0) {
       await Promise.all(
         this.lanes
           .filter((l) => l.models.coder)
           .map((l) => this.f(`${l.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: l.models.coder, keep_alive: 0 }), signal: AbortSignal.timeout(5000) }).catch(() => undefined)),
       );
     }
+    if (m === 'normal' && this.inflight > 0) return;
     this.lastMode = m;
   }
 

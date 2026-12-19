@@ -105,6 +105,19 @@ describe("the coding lease", () => {
     await cx.tick();
     expect(calls.length).toBe(1);
   });
+  test("a forced normal mode does not unload a coder that is serving a request", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => (calls.push(url), new Response("{}"))) as unknown as typeof fetch;
+    const { cx } = pool({ fetchImpl });
+    const end = cx.begin();
+    await cx.tick();
+    cx.setOverride("normal", 5);
+    await cx.tick();
+    expect(calls).toEqual([]);
+    end();
+    await cx.tick();
+    expect(calls.length).toBe(1);
+  });
   test("probe marks a lane down on a refused connection and up on an answer", async () => {
     const fetchImpl = (async (url: string) => {
       if (url.startsWith("http://laptop")) throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
@@ -179,11 +192,11 @@ describe("the coding door", () => {
   const TOKEN = "t".repeat(24) + "qc";
   const { auth } = parseCoderTokens(`qwen-code=${TOKEN}`);
   const verifier = { verify: async () => ({}) } as never;
-  function app(fetchImpl: typeof fetch) {
+  function app(fetchImpl: typeof fetch, timeouts: { coderIdleMs?: number; coderTotalMs?: number } = {}, coderAuth = auth) {
     const { cx } = pool();
     const tracker = new Tracker({ line: () => {} });
-    const llm = { gateway: new Gateway({ providers: {}, tracker, hostedMonthlyCapUsd: 1 }), tracker, askToken: "ask-token-ask-token-ask-token", capUsd: 1, cortex: cx, coderAuth: auth };
-    return { cx, tracker, handle: createApp({ verifier, llm, fetchImpl }) };
+    const llm = { gateway: new Gateway({ providers: {}, tracker, hostedMonthlyCapUsd: 1 }), tracker, askToken: "ask-token-ask-token-ask-token", capUsd: 1, cortex: cx, coderAuth };
+    return { cx, tracker, handle: createApp({ verifier, llm, fetchImpl, ...timeouts }) };
   }
   const post = (a: ReturnType<typeof app>, body: unknown, token: string | null = TOKEN) =>
     a.handle(new Request("http://x/v1/chat/completions", { method: "POST", headers: { ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) }));
@@ -249,6 +262,59 @@ describe("the coding door", () => {
     a.cx.begin();
     a.cx.begin();
     expect((await post(a, { messages: [{ role: "user", content: "hi" }] })).status).toBe(429);
+  });
+  test("with no tokens configured, a request that looks valid is refused", async () => {
+    const a = app((async () => new Response("{}")) as unknown as typeof fetch, {}, parseCoderTokens(undefined).auth);
+    expect((await post(a, { messages: [{ role: "user", content: "hi" }] })).status).toBe(401);
+    expect(a.cx.coderInflight).toBe(0);
+  });
+  test("a lane that never answers is cut off, and the lease slot is freed", async () => {
+    const f = ((_u: string, init?: RequestInit) =>
+      new Promise((_r, rej) => init?.signal?.addEventListener("abort", () => rej(init.signal?.reason)))) as unknown as typeof fetch;
+    const a = app(f, { coderIdleMs: 30 });
+    const res = await post(a, { messages: [{ role: "user", content: "hi" }] });
+    expect(res.status).toBe(502);
+    expect(a.cx.coderInflight).toBe(0);
+    expect(a.tracker.calls(1)[0].error).toContain("no data from the lane");
+  });
+  test("a stream that stalls mid-way is cut off, audited as the lane's failure, and frees the slot", async () => {
+    const f = (async (_u: string, init?: RequestInit) => {
+      const body = new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"a"}}]}\n\n'));
+          init?.signal?.addEventListener("abort", () => c.error(init.signal?.reason));
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    }) as unknown as typeof fetch;
+    const a = app(f, { coderIdleMs: 40 });
+    const res = await post(a, { stream: true, messages: [{ role: "user", content: "hi" }] });
+    await res.text().catch(() => "");
+    expect(a.cx.coderInflight).toBe(0);
+    const rec = a.tracker.calls(1)[0];
+    expect(rec.result).toBe("error");
+    expect(rec.error).toContain("lane");
+  });
+  test("a client that hangs up mid-stream frees the slot and is audited as a hang-up", async () => {
+    const f = (async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("data: x\n\n")); } }), { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
+    const a = app(f);
+    const ctl = new AbortController();
+    const res = await a.handle(new Request("http://x/v1/chat/completions", { method: "POST", signal: ctl.signal, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "hi" }] }) }));
+    const reader = res.body!.getReader();
+    await reader.read();
+    ctl.abort();
+    await reader.cancel().catch(() => undefined);
+    await Bun.sleep(20);
+    expect(a.cx.coderInflight).toBe(0);
+    expect(a.tracker.calls(1)[0].error).toContain("client closed");
+  });
+  test("a reply cut off in a non-stream call is a 502 and not a success", async () => {
+    const f = (async () => new Response(new ReadableStream({ start(c) { c.error(new Error("reset")); } }))) as unknown as typeof fetch;
+    const a = app(f);
+    const res = await post(a, { messages: [{ role: "user", content: "hi" }] });
+    expect(res.status).toBe(502);
+    expect(a.tracker.calls(1)[0].result).toBe("error");
+    expect(a.cx.coderInflight).toBe(0);
   });
   test("rejects a body with no messages", async () => {
     const a = app((async () => new Response("{}")) as unknown as typeof fetch);
