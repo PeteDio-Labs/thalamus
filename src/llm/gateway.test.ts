@@ -148,3 +148,34 @@ describe('chat requests', () => {
     expect((await g.ask({ caller: 't', provider: 'haiku', prompt: 'p', lane: 'a' })).record.error).toContain('ollama only');
   });
 });
+
+describe('restoreSpend', () => {
+  const rec = (at: string, provider: string, costUsd: number) => JSON.stringify({ event: 'llm_call', at, provider, costUsd });
+  const now = new Date('2026-12-21T00:00:00Z');
+  test('adds this month back from Loki and ignores last month and bad lines', async () => {
+    const fetchImpl = (async (u: URL | string) => {
+      expect(String(u)).toContain("/loki/api/v1/query_range");
+      expect(decodeURIComponent(String(u))).toContain("haiku|sonnet|opus");
+      return Response.json({ data: { result: [{ values: [['1', rec('2026-12-03T00:00:00Z', 'sonnet', 1.5)], ['2', rec('2026-11-30T00:00:00Z', 'sonnet', 9)], ['3', 'junk'], ['4', rec('2026-12-04T00:00:00Z', 'haiku', 0.25)]] }] } });
+    }) as unknown as typeof fetch;
+    const t = new Tracker({ lokiUrl: 'http://loki/loki/api/v1/push', line: () => {}, fetchImpl });
+    expect(await t.restoreSpend(now)).toMatchObject({ ok: true, examined: 4 });
+    expect(t.monthSpend(['haiku', 'sonnet'], now)).toBeCloseTo(1.75);
+  });
+  test('reports why it read nothing', async () => {
+    const t = new Tracker({ lokiUrl: 'http://loki/loki/api/v1/push', line: () => {}, fetchImpl: (async () => new Response('x', { status: 500 })) as unknown as typeof fetch });
+    expect(await t.restoreSpend()).toMatchObject({ ok: false, error: 'loki answered 500' });
+    expect(await new Tracker({ line: () => {} }).restoreSpend()).toMatchObject({ ok: false, error: 'no Loki URL' });
+  });
+});
+
+describe('restoreSpend edge cases', () => {
+  test('drops a repeated id and flags a truncated read', async () => {
+    const line = JSON.stringify({ id: 'a', at: '2026-12-03T00:00:00Z', provider: 'haiku', costUsd: 1 });
+    const mkT = (n: number) => new Tracker({ lokiUrl: 'http://loki/loki/api/v1/push', line: () => {}, fetchImpl: (async () => Response.json({ data: { result: [{ values: Array.from({ length: n }, (_, i) => [String(i), line]) }] } })) as unknown as typeof fetch });
+    const now = new Date('2026-12-21T00:00:00Z');
+    const a = mkT(2);
+    expect(await a.restoreSpend(now)).toMatchObject({ ok: true, restoredUsd: 1 });
+    expect(await mkT(5000).restoreSpend(now)).toMatchObject({ ok: false, error: expect.stringContaining('undercounted') });
+  });
+});

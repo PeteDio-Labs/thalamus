@@ -1,4 +1,5 @@
 import { AuthError, type Verifier } from "./auth";
+import { HOSTED } from "./llm/types";
 import { handleAsk, handleChat, type Llm } from "./routes";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
@@ -54,7 +55,8 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
         return Response.json({ examined: calls.length, calls });
       }
       if (llm && pathname === "/api/llm/usage") {
-        return Response.json({ ...llm.tracker.usage(), capUsd: llm.capUsd, queueDepth: llm.gateway.depth(), links: llm.links?.() ?? null });
+        const spent = llm.tracker.monthSpend(HOSTED);
+        return Response.json({ ...llm.tracker.usage(), capUsd: llm.capUsd, hostedSpendUsd: spent, remainingUsd: Math.max(0, llm.capUsd - spent), queueDepth: llm.gateway.depth(), links: llm.links?.() ?? null });
       }
     } catch (e) {
       if (e instanceof AuthError) return Response.json({ error: e.message }, { status: e.status });
