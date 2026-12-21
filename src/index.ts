@@ -37,9 +37,14 @@ try {
   const metricsPort = process.env.LLM_METRICS_PORT?.trim();
   if (metricsPort) {
     if (!/^\d+$/.test(metricsPort) || Number(metricsPort) < 1 || Number(metricsPort) > 65535 || Number(metricsPort) === config.port) throw new ConfigError(`LLM_METRICS_PORT must be 1-65535 and differ from PORT, got "${metricsPort.slice(0, 20)}"`);
-    const metrics = new Metrics({ tracker, gateway, capUsd, pool, links: () => links.last, ollamaUrl });
-    Bun.serve({ hostname: process.env.LLM_METRICS_BIND || "127.0.0.1", port: Number(metricsPort), idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createMetricsApp(metrics) });
-    console.log(`metrics on ${process.env.LLM_METRICS_BIND || "127.0.0.1"}:${metricsPort}`);
+    // A bind failure must not take the API listener down with it: log it, and the scrape reads as down.
+    try {
+      const metrics = new Metrics({ tracker, gateway, capUsd, pool, links: () => links.last, ollamaUrl });
+      Bun.serve({ hostname: process.env.LLM_METRICS_BIND || "127.0.0.1", port: Number(metricsPort), idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createMetricsApp(metrics) });
+      console.log(`metrics on ${process.env.LLM_METRICS_BIND || "127.0.0.1"}:${metricsPort}`);
+    } catch (e) {
+      console.error(`metrics listener failed to start: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   console.log(`listening on :${config.port}`);
 } catch (e) {

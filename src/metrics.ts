@@ -61,8 +61,8 @@ export class Metrics {
     if (r.result === "ok") this.lastCallAt.set(lane, Date.parse(r.at) / 1000);
     // Refusals never ran, so they carry no latency to average.
     if (r.result !== "budget_blocked" && r.result !== "queue_full") {
-      this.hist(this.latency, JSON.stringify([r.provider, lane]), r.latencyMs / 1000);
-      this.hist(this.queue, JSON.stringify([r.provider]), r.queueMs / 1000);
+      this.hist(this.latency, JSON.stringify([r.provider, lane]), (r.latencyMs || 0) / 1000);
+      this.hist(this.queue, JSON.stringify([r.provider]), (r.queueMs || 0) / 1000);
     }
   }
 

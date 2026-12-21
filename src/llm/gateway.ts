@@ -4,6 +4,7 @@
  * one tracker record whatever happened. A refusal is a record too, so the audit shows what did not run.
  */
 import { randomUUID } from 'node:crypto';
+import { validTrace } from '../trace';
 import { PriorityQueue, QueueFullError } from './queue';
 import { Tracker, callId, sha } from './tracker';
 import { HOSTED, UsageError, type CallResult, type LlmRequest, type Provider, type ProviderCall, type CallRecord } from './types';
@@ -69,7 +70,7 @@ export class Gateway {
       caller: req.caller,
       provider: req.provider,
       model: setup?.model ?? 'unconfigured',
-      ...((req.traceId ?? req.requestId) ? { traceId: req.traceId ?? req.requestId } : {}),
+      ...(validTrace(req.traceId ?? req.requestId) ? { traceId: (req.traceId ?? req.requestId)! } : {}),
       promptHash: sha(req.chat ? JSON.stringify(req.chat) : `${req.system ?? ''}\u0000${req.prompt}`),
       promptChars: req.chat ? JSON.stringify(req.chat).length : req.prompt.length + (req.system?.length ?? 0),
     };

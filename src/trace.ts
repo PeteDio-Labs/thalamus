@@ -3,6 +3,11 @@
 // The id is logged and echoed, never used for auth, and a malformed one is dropped, not refused.
 const TRACE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 
+/** True for an id that is safe to log and to echo in a header. A requestId that fails is not used as a trace id. */
+export function validTrace(v: string | undefined): v is string {
+  return !!v && TRACE.test(v);
+}
+
 export function traceFrom(req: Request): string | undefined {
   const v = req.headers.get("x-trace-id")?.trim();
   return v && TRACE.test(v) ? v : undefined;

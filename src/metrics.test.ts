@@ -86,3 +86,11 @@ describe("metrics", () => {
     expect((await app(new Request("http://x/metrics", { method: "POST" }))).status).toBe(404);
   });
 });
+
+describe("trace id safety", () => {
+  test("a requestId that is not a safe id is not used as a trace id", async () => {
+    const { gateway } = setup();
+    const r = await gateway.ask({ caller: "x", provider: "ollama", prompt: "p", requestId: "bad\r\nid" });
+    expect(r.record.traceId).toBeUndefined();
+  });
+});
