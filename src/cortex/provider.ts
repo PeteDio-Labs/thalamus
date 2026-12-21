@@ -17,18 +17,20 @@ export function cortexProvider(cortex: Cortex, fetchImpl: typeof fetch = fetch):
     const plan = req.lane ? all : all.map((p, i) => ({ p, i })).sort((a, b) => (a.p.lane.role === b.p.lane.role && cortex.health.get(a.p.lane.id)?.up === cortex.health.get(b.p.lane.id)?.up ? (busy.get(a.p.lane.id) ?? 0) - (busy.get(b.p.lane.id) ?? 0) : 0) || a.i - b.i).map((x) => x.p);
     if (!plan.length) throw new Error(req.lane ? `no cortex lane named ${req.lane.slice(0, 40)} serves a ${need} request` : `no lane serves a ${need} request in ${cortex.mode()} mode`);
     let last: unknown;
+    const hops: string[] = [];
     for (const { lane, model } of plan) {
+      hops.push(lane.id);
       busy.set(lane.id, (busy.get(lane.id) ?? 0) + 1);
       try {
         const r = await ollamaProvider(lane.url, model, fetchImpl, req.numCtx ?? (need === 'long' ? 32768 : undefined))(req, signal);
-        return { ...r, lane: lane.id, model };
+        return { ...r, lane: lane.id, model, hops };
       } catch (e) {
-        if (!neverSent(e)) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.id });
+        if (!neverSent(e)) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.id, hops });
         last = e;
       } finally {
         busy.set(lane.id, (busy.get(lane.id) ?? 1) - 1);
       }
     }
-    throw last;
+    throw Object.assign(last instanceof Error ? last : new Error(String(last)), { hops });
   };
 }

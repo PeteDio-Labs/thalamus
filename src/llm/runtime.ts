@@ -29,6 +29,8 @@ export interface Runtime {
   tracker: Tracker;
   holder: KeyHolder;
   links: LinkMonitor;
+  /** The Ollama lane pool, or null when one URL runs alone or Cortex runs. */
+  pool: OllamaPool | null;
   /** The GPU pool. Absent when LLM_CORTEX_LANES is unset, and the gateway keeps its one Ollama lane. */
   cortex?: Cortex;
   coderAuth: CoderAuth;
@@ -121,6 +123,6 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     };
   };
   const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, batcher, cortex, coderAuth, capUsd, start };
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, start };
   return rt;
 }

@@ -1,4 +1,5 @@
 import { identify, type CallerAuth, type Identity } from "./callers";
+import { traceFrom, traceHeaders } from "./trace";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
 import { callId, sha } from "./llm/tracker";
 import type { CallRecord } from "./llm/types";
@@ -90,10 +91,11 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
     numCtx: b.numCtx as number | undefined,
     system: b.system as string | undefined,
     requestId: b.requestId as string | undefined,
+    traceId: traceFrom(req),
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
   });
-  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502 });
+  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502, headers: traceHeaders(r.record.traceId) });
 }
 
 const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent"]);
@@ -139,6 +141,7 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
     idempotent: b.idempotent as boolean | undefined,
     prompt: "",
     requestId: b.requestId as string | undefined,
+    traceId: traceFrom(req),
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
     chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | Record<string, unknown> | undefined, numCtx: b.numCtx as number | undefined },
@@ -146,7 +149,7 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   const m = r.message as { tool_calls?: unknown } | undefined;
   return Response.json(
     { ok: r.ok, text: r.text, toolCalls: m?.tool_calls ?? [], doneReason: r.doneReason ?? null, tokensIn: r.record.tokensIn, tokensOut: r.record.tokensOut, record: r.record },
-    { status: r.ok ? 200 : 502 },
+    { status: r.ok ? 200 : 502, headers: traceHeaders(r.record.traceId) },
   );
 }
 

@@ -15,6 +15,8 @@ export interface LlmRequest {
   /** Lower runs first. Alerts use 0, background jobs use 5. */
   priority?: number;
   maxTokens?: number;
+  /** Follows one event across services (the x-trace-id header). Falls back to `requestId`. Logged, never used for auth. */
+  traceId?: string;
   /** Ollama only: run on this lane (see LLM_OLLAMA_LANES) and on no other, with no failover. For benchmarks. */
   lane?: string;
   /** Ollama only: the context window for a plain prompt. A chat request sets it in `chat.numCtx`. */
@@ -48,6 +50,10 @@ export interface CallRecord {
   model: string;
   /** The Ollama lane that served the call. Absent on hosted calls and on records written before the pool. */
   lane?: string;
+  /** The id that ties this call to the alert or request that caused it (PET-1081). */
+  traceId?: string;
+  /** Every Ollama or Cortex lane the call tried, in order. More than one means a failover. */
+  hops?: string[];
   /** The job class, when the caller named one. */
   job?: string;
   /** True on the second attempt of an idempotent call whose first attempt timed out. */
@@ -75,6 +81,7 @@ export interface ProviderReply {
   doneReason?: string;
   /** The Ollama or Cortex lane that answered. */
   lane?: string;
+  hops?: string[];
   /** The model that answered, when Cortex is on. */
   model?: string;
   tokensIn: number;
