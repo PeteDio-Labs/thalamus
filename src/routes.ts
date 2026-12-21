@@ -1,5 +1,7 @@
 import { identify, type CallerAuth, type Identity } from "./callers";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
+import type { Cortex, Override } from "./cortex/cortex";
+import type { CoderAuth } from "./cortex/openai";
 
 export interface Llm {
   gateway: Gateway;
@@ -13,6 +15,9 @@ export interface Llm {
   batcher?: Batcher;
   /** The latest link report, or null before the first probe. */
   links?: () => LinkStatus | null;
+  /** The GPU pool, when LLM_CORTEX_LANES is set. */
+  cortex?: Cortex;
+  coderAuth?: CoderAuth;
 }
 
 const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx"]);
@@ -120,6 +125,23 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
     { ok: r.ok, text: r.text, toolCalls: m?.tool_calls ?? [], doneReason: r.doneReason ?? null, tokensIn: r.record.tokensIn, tokensOut: r.record.tokensOut, record: r.record },
     { status: r.ok ? 200 : 502 },
   );
+}
+
+/** POST /v1/mode. Force the pool into `coding` or `normal` for 1-480 minutes, or hand it back with `auto`. Same bearer as /v1/ask. */
+export async function handleMode(req: Request, llm: Llm): Promise<Response> {
+  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  let b: Record<string, unknown>;
+  try {
+    b = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "body must be JSON" }, { status: 400 });
+  }
+  const unknown = Object.keys(b ?? {}).filter((k) => k !== "mode" && k !== "minutes");
+  if (!b || typeof b !== "object" || Array.isArray(b) || unknown.length) return Response.json({ error: unknown.length ? `unknown field: ${unknown[0]}` : "body must be an object" }, { status: 400 });
+  if (b.mode !== "coding" && b.mode !== "normal" && b.mode !== "auto") return Response.json({ error: "mode must be coding, normal or auto" }, { status: 400 });
+  if (b.minutes !== undefined && !(Number.isInteger(b.minutes) && (b.minutes as number) >= 1 && (b.minutes as number) <= 480)) return Response.json({ error: "minutes must be 1-480" }, { status: 400 });
+  llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
+  return Response.json(llm.cortex!.status());
 }
 
 /**
