@@ -28,7 +28,7 @@ export async function handleTranscriptions(req: Request, caller: string, lane: U
   if (!bytes) return bad('audio over 25 MB', 413);
   let form: FormData;
   try {
-    form = await new Response(new Blob([bytes]), { headers: { 'content-type': type } }).formData();
+    form = await new Response(new Blob([bytes.buffer as ArrayBuffer]), { headers: { 'content-type': type } }).formData();
   } catch {
     return bad('body is not valid multipart/form-data');
   }
