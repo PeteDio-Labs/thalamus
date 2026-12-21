@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { Gateway, LinkStatus, Tracker } from "./llm";
+import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
 import type { Cortex, Override } from "./cortex/cortex";
 import type { CoderAuth } from "./cortex/openai";
 
@@ -9,6 +9,8 @@ export interface Llm {
   /** Bearer for POST /v1/ask. Empty refuses every request. */
   askToken: string;
   capUsd: number;
+  /** The hosted batch lane, present when the hosted lanes are on. */
+  batcher?: Batcher;
   /** The latest link report, or null before the first probe. */
   links?: () => LinkStatus | null;
   /** The GPU pool, when LLM_CORTEX_LANES is set. */
@@ -123,4 +125,57 @@ export async function handleMode(req: Request, llm: Llm): Promise<Response> {
   if (b.minutes !== undefined && !(Number.isInteger(b.minutes) && (b.minutes as number) >= 1 && (b.minutes as number) <= 480)) return Response.json({ error: "minutes must be 1-480" }, { status: 400 });
   llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
   return Response.json(llm.cortex!.status());
+}
+
+/**
+ * POST /v1/batch submits up to 100 requests to the Message Batches API at half price. GET /v1/batch/<id> returns the
+ * status, and the texts once the batch has ended (then once only: the cost is recorded on that read). After a gateway
+ * restart, add `?caller=<name>&provider=<haiku|sonnet|opus>` so the read still records its cost.
+ */
+export async function handleBatch(req: Request, llm: Llm, pathname: string): Promise<Response> {
+  if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  if (!llm.batcher) return Response.json({ error: "the hosted lanes are off" }, { status: 404 });
+  if (req.method === "GET" && pathname.startsWith("/v1/batch/")) {
+    let id = "";
+    try {
+      id = decodeURIComponent(pathname.slice("/v1/batch/".length));
+    } catch {
+      return Response.json({ error: "bad batch id" }, { status: 400 });
+    }
+    if (!/^[\w.-]{1,100}$/.test(id)) return Response.json({ error: "bad batch id" }, { status: 400 });
+    const q = new URL(req.url).searchParams;
+    const caller = q.get("caller");
+    const provider = q.get("provider");
+    const hint = caller && CALLER.test(caller) && (provider === "haiku" || provider === "sonnet" || provider === "opus") ? { caller, provider: provider as "haiku" | "sonnet" | "opus" } : undefined;
+    const r = await llm.batcher.fetch(id, hint);
+    return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 200 : r.status });
+  }
+  if (req.method !== "POST" || pathname !== "/v1/batch") return Response.json({ error: "not found" }, { status: 404 });
+  const raw = await req.text();
+  if (Buffer.byteLength(raw) > 1_000_000) return Response.json({ error: "body over 1 MB" }, { status: 413 });
+  let b: Record<string, unknown>;
+  try {
+    b = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "body must be JSON" }, { status: 400 });
+  }
+  if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
+  const unknown = Object.keys(b).filter((k) => k !== "caller" && k !== "provider" && k !== "requests");
+  if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
+  if (typeof b.caller !== "string" || !CALLER.test(b.caller)) return Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 });
+  if (b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be haiku, sonnet or opus" }, { status: 400 });
+  if (!Array.isArray(b.requests) || b.requests.length < 1 || b.requests.length > 100) return Response.json({ error: "requests must be 1-100 objects" }, { status: 400 });
+  const items = [] as Array<{ id: string; prompt: string; system?: string; maxTokens?: number }>;
+  for (const r of b.requests as Array<Record<string, unknown>>) {
+    if (!r || typeof r !== "object") return Response.json({ error: "each request must be an object" }, { status: 400 });
+    const bad = Object.keys(r).find((k) => !["id", "prompt", "system", "maxTokens"].includes(k));
+    if (bad) return Response.json({ error: `unknown request field: ${bad}` }, { status: 400 });
+    if (typeof r.id !== "string" || !/^[\w-]{1,64}$/.test(r.id)) return Response.json({ error: "request id must match [A-Za-z0-9_-], 1-64 chars" }, { status: 400 });
+    if (typeof r.prompt !== "string" || !r.prompt || r.prompt.length > 20_000) return Response.json({ error: "prompt must be 1-20000 chars" }, { status: 400 });
+    if (r.system !== undefined && (typeof r.system !== "string" || r.system.length > 8_000)) return Response.json({ error: "system must be a string under 8000 chars" }, { status: 400 });
+    if (r.maxTokens !== undefined && (!Number.isInteger(r.maxTokens) || (r.maxTokens as number) < 1 || (r.maxTokens as number) > 4096)) return Response.json({ error: "maxTokens must be 1-4096" }, { status: 400 });
+    items.push({ id: r.id, prompt: r.prompt, system: r.system as string | undefined, maxTokens: r.maxTokens as number | undefined });
+  }
+  const r = await llm.batcher.submit(b.caller, b.provider, items);
+  return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 202 : r.status });
 }

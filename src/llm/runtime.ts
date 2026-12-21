@@ -15,6 +15,7 @@ import { ConfigError } from '../config';
 import { Cortex, parseLanes as parseCortexLanes } from '../cortex/cortex';
 import { cortexProvider } from '../cortex/provider';
 import { parseCoderTokens, type CoderAuth } from '../cortex/openai';
+import { Batcher } from './batch';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
@@ -31,6 +32,8 @@ export interface Runtime {
   /** The GPU pool. Absent when LLM_CORTEX_LANES is unset, and the gateway keeps its one Ollama lane. */
   cortex?: Cortex;
   coderAuth: CoderAuth;
+  /** The hosted batch lane. Absent when LLM_ANTHROPIC_ENABLED is off. */
+  batcher?: Batcher;
   capUsd: number;
   /** Starts the Vault key loader and the link monitor. Returns a stop function. */
   start: () => () => void;
@@ -117,6 +120,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
       stopCortex();
     };
   };
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, cortex, coderAuth, capUsd, start };
+  const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, batcher, cortex, coderAuth, capUsd, start };
   return rt;
 }

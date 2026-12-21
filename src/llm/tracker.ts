@@ -31,7 +31,17 @@ export class Tracker {
   private lokiFailures = 0;
   /** Spend by month and provider. Unlike the ring it never evicts, so Ollama traffic cannot push hosted spend out. */
   private spend = new Map<string, number>();
+  /** USD held for batches that have not finished. It counts against the hosted cap until the batch is read. */
+  private reserved = 0;
   constructor(private opts: TrackerOptions = {}) {}
+
+  reserve(usd: number): void {
+    this.reserved += usd;
+  }
+
+  release(usd: number): void {
+    this.reserved = Math.max(0, this.reserved - usd);
+  }
 
   record(r: CallRecord): boolean {
     // Spend counts every call that ran, even a replayed id, so reusing a requestId cannot dodge the cap.
@@ -146,6 +156,6 @@ export class Tracker {
   monthSpend(provider: string | readonly string[], now = new Date()): number {
     const month = now.toISOString().slice(0, 7);
     const list = typeof provider === 'string' ? [provider] : provider;
-    return list.reduce((a, p) => a + (this.spend.get(`${month}|${p}`) ?? 0), 0);
+    return list.reduce((a, p) => a + (this.spend.get(`${month}|${p}`) ?? 0), 0) + (list.some((p) => p !== 'ollama') ? this.reserved : 0);
   }
 }
