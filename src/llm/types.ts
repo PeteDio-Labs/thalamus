@@ -63,8 +63,10 @@ export interface ProviderReply {
   /** Ollama's reply message, with any tool_calls, for a chat request. */
   message?: Record<string, unknown>;
   doneReason?: string;
-  /** The Ollama lane that answered, when the pool has more than one. */
+  /** The Ollama or Cortex lane that answered. */
   lane?: string;
+  /** The model that answered, when Cortex is on. */
+  model?: string;
   tokensIn: number;
   tokensOut: number;
   /** Anthropic prompt-cache tokens. `tokensIn` excludes them. Absent means none. */
