@@ -20,6 +20,8 @@ export interface TrackerOptions {
   /** Receives each record's JSON line. Defaults to stdout. */
   line?: (s: string) => void;
   lokiUrl?: string;
+  /** Loki's query_range URL. Defaults to the push URL with `/push` swapped for `/query_range`. */
+  lokiQueryUrl?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -63,6 +65,48 @@ export class Tracker {
       if (!res.ok) this.lokiFailures++;
     } catch {
       this.lokiFailures++;
+    }
+  }
+
+  /**
+   * Adds this month's recorded spend back from Loki, so a restart does not reset the cap. Call it once at
+   * startup, before the first request, so the live counter and the restored one never overlap. It returns
+   * what it examined, or the reason it read nothing, and never throws.
+   */
+  async restoreSpend(now = new Date()): Promise<{ ok: boolean; examined: number; restoredUsd: number; error?: string }> {
+    const url = this.opts.lokiQueryUrl ?? this.opts.lokiUrl?.replace('/push', '/query_range');
+    if (!url) return { ok: false, examined: 0, restoredUsd: 0, error: 'no Loki URL' };
+    const month = now.toISOString().slice(0, 7);
+    const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+    try {
+      const q = new URL(url);
+      q.searchParams.set('query', '{job="llm-gateway",event="llm_call"} |= `"costUsd"`');
+      q.searchParams.set('start', String(BigInt(start) * 1_000_000n));
+      q.searchParams.set('end', String(BigInt(now.getTime()) * 1_000_000n));
+      q.searchParams.set('limit', '5000');
+      q.searchParams.set('direction', 'forward');
+      const res = await (this.opts.fetchImpl ?? fetch)(q, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) return { ok: false, examined: 0, restoredUsd: 0, error: `loki answered ${res.status}` };
+      const j = (await res.json()) as { data?: { result?: Array<{ values: Array<[string, string]> }> } };
+      let examined = 0;
+      let restoredUsd = 0;
+      for (const st of j.data?.result ?? [])
+        for (const [, line] of st.values) {
+          examined++;
+          try {
+            const r = JSON.parse(line) as Partial<CallRecord>;
+            if (typeof r.costUsd !== 'number' || !(r.costUsd > 0) || typeof r.at !== 'string' || typeof r.provider !== 'string') continue;
+            if (!r.at.startsWith(month)) continue;
+            const k = `${month}|${r.provider}`;
+            this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
+            restoredUsd += r.costUsd;
+          } catch {
+            // A line that is not a record.
+          }
+        }
+      return { ok: true, examined, restoredUsd };
+    } catch (e) {
+      return { ok: false, examined: 0, restoredUsd: 0, error: e instanceof Error ? e.message.slice(0, 120) : 'failed' };
     }
   }
 
