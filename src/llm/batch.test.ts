@@ -43,3 +43,30 @@ describe('Batcher', () => {
     expect(await b.fetch('msgbatch_x', { caller: 'judge', provider: 'haiku' })).toMatchObject({ ok: true, processing: 'in_progress' });
   });
 });
+
+describe('Batcher hardening', () => {
+  test('parallel submits cannot pass the cap together', async () => {
+    const { b } = mk(0.01, () => Response.json({ id: 'msgbatch_p', processing_status: 'in_progress' }));
+    const item = [{ id: 'a', prompt: 'x'.repeat(400), maxTokens: 1000 }]; // worst case about $0.0026 each
+    const rs = await Promise.all(Array.from({ length: 8 }, () => b.submit('judge', 'haiku', item)));
+    const ok = rs.filter((r) => r.ok).length;
+    expect(ok).toBeGreaterThan(0);
+    expect(ok).toBeLessThan(8);
+  });
+
+  test('a failed submit releases its reservation', async () => {
+    const { b, tracker } = mk(50, () => new Response('no', { status: 500 }));
+    expect(await b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }])).toMatchObject({ ok: false, status: 502 });
+    expect(tracker.monthSpend(['haiku'], now)).toBe(0);
+    const t2 = mk(50, () => { throw new Error('boom'); });
+    expect(await t2.b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }])).toMatchObject({ ok: false, status: 502 });
+    expect(t2.tracker.monthSpend(['haiku'], now)).toBe(0);
+  });
+
+  test('never sends the key to a results_url off api.anthropic.com', async () => {
+    const { b, calls } = mk(50, (u) => (u.endsWith('/batches') ? Response.json({ id: 'msgbatch_h', processing_status: 'in_progress' }) : Response.json({ processing_status: 'ended', results_url: 'https://evil.example/results' })));
+    await b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }]);
+    expect(await b.fetch('msgbatch_h')).toMatchObject({ ok: false, status: 502 });
+    expect(calls.some((c) => c.includes('evil.example'))).toBe(false);
+  });
+});

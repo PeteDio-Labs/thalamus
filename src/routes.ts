@@ -113,7 +113,12 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
   if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
   if (!llm.batcher) return Response.json({ error: "the hosted lanes are off" }, { status: 404 });
   if (req.method === "GET" && pathname.startsWith("/v1/batch/")) {
-    const id = decodeURIComponent(pathname.slice("/v1/batch/".length));
+    let id = "";
+    try {
+      id = decodeURIComponent(pathname.slice("/v1/batch/".length));
+    } catch {
+      return Response.json({ error: "bad batch id" }, { status: 400 });
+    }
     if (!/^[\w.-]{1,100}$/.test(id)) return Response.json({ error: "bad batch id" }, { status: 400 });
     const q = new URL(req.url).searchParams;
     const caller = q.get("caller");

@@ -32,12 +32,13 @@ export interface BatchResultItem {
 
 export type BatchOutcome =
   | { ok: false; status: number; error: string }
-  | { ok: true; batchId: string; processing: 'in_progress' | 'canceling' | 'ended'; counts: Record<string, number>; results?: BatchResultItem[] };
+  | { ok: true; batchId: string; processing: 'in_progress' | 'canceling' | 'ended'; counts: Record<string, number>; results?: BatchResultItem[]; unreadableLines?: number };
 
 interface Pending {
   caller: string;
   provider: Provider;
   reservedUsd: number;
+  at: number;
   prompts: Map<string, number>;
   done: boolean;
 }
@@ -65,6 +66,16 @@ export class Batcher {
     return items.reduce((a, i) => a + costUsd(setup, 0, i.maxTokens ?? 1024, 0, Math.ceil(((i.system?.length ?? 0) + i.prompt.length) / 4)), 0) * BATCH_DISCOUNT;
   }
 
+  /** A batch Anthropic has not finished in 26 hours has expired (the limit is 24), so its reservation is released. */
+  private sweep(now: Date): void {
+    for (const m of this.pending.values()) {
+      if (!m.done && now.getTime() - m.at > 26 * 3_600_000) {
+        m.done = true;
+        this.o.tracker.release(m.reservedUsd);
+      }
+    }
+  }
+
   async submit(caller: string, provider: Provider, items: BatchItem[]): Promise<BatchOutcome> {
     const f = this.o.fetchImpl ?? fetch;
     const setup = this.o.setups[provider];
@@ -77,7 +88,12 @@ export class Batcher {
     const now = this.o.now?.() ?? new Date();
     if (this.o.tracker.monthSpend(HOSTED, now) + reserve > this.o.capUsd) return { ok: false, status: 429, error: `batch could cost up to $${reserve.toFixed(2)} and would pass the $${this.o.capUsd} monthly cap` };
     const effort = this.o.effort ?? 'low';
-    const res = await f(API, {
+    // Reserve before the request leaves, so parallel submits see each other. Every failure below releases it.
+    this.sweep(now);
+    this.o.tracker.reserve(reserve);
+    let res: Response;
+    try {
+      res = await f(API, {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(30_000),
@@ -95,11 +111,17 @@ export class Batcher {
         })),
       }),
     });
-    if (!res.ok) return { ok: false, status: 502, error: `anthropic answered ${res.status}` };
-    const j = (await res.json()) as { id?: string; processing_status?: string; request_counts?: Record<string, number> };
-    if (!j.id) return { ok: false, status: 502, error: 'anthropic returned no batch id' };
-    this.o.tracker.reserve(reserve);
-    this.pending.set(j.id, { caller, provider, reservedUsd: reserve, prompts: new Map(items.map((i) => [i.id, ((i.system?.length ?? 0) + i.prompt.length)])), done: false });
+    } catch (e) {
+      this.o.tracker.release(reserve);
+      return { ok: false, status: 502, error: `the batch request failed: ${e instanceof Error ? e.message.slice(0, 100) : 'unknown'}` };
+    }
+    let j: { id?: string; processing_status?: string; request_counts?: Record<string, number> } = {};
+    if (res.ok) j = (await res.json().catch(() => ({}))) as typeof j;
+    if (!res.ok || !j.id) {
+      this.o.tracker.release(reserve);
+      return { ok: false, status: 502, error: res.ok ? 'anthropic returned no batch id' : `anthropic answered ${res.status}` };
+    }
+    this.pending.set(j.id, { caller, provider, reservedUsd: reserve, at: now.getTime(), prompts: new Map(items.map((i) => [i.id, ((i.system?.length ?? 0) + i.prompt.length)])), done: false });
     return { ok: true, batchId: j.id, processing: (j.processing_status as 'in_progress') ?? 'in_progress', counts: j.request_counts ?? {} };
   }
 
@@ -108,28 +130,48 @@ export class Batcher {
     const f = this.o.fetchImpl ?? fetch;
     const key = this.o.getKey();
     if (!key) return { ok: false, status: 503, error: 'anthropic key is not loaded from Vault' };
-    const meta = this.pending.get(batchId) ?? (hint ? { caller: hint.caller, provider: hint.provider, reservedUsd: 0, prompts: new Map<string, number>(), done: false } : null);
+    const meta = this.pending.get(batchId) ?? (hint ? { caller: hint.caller, provider: hint.provider, reservedUsd: 0, at: Date.now(), prompts: new Map<string, number>(), done: false } : null);
     if (!meta) return { ok: false, status: 404, error: 'unknown batch: the gateway restarted; pass caller and provider' };
     const setup = this.o.setups[meta.provider];
     if (!setup) return { ok: false, status: 400, error: 'provider is not configured' };
-    const st = await f(`${API}/${encodeURIComponent(batchId)}`, { redirect: 'error', signal: AbortSignal.timeout(15_000), headers: this.hdr(key) });
-    if (!st.ok) return { ok: false, status: 502, error: `anthropic answered ${st.status}` };
-    const s = (await st.json()) as { processing_status: 'in_progress' | 'canceling' | 'ended'; request_counts?: Record<string, number>; results_url?: string | null };
+    this.sweep(this.o.now?.() ?? new Date());
+    let s: { processing_status: 'in_progress' | 'canceling' | 'ended'; request_counts?: Record<string, number>; results_url?: string | null };
+    let body = '';
+    try {
+      const st = await f(`${API}/${encodeURIComponent(batchId)}`, { redirect: 'error', signal: AbortSignal.timeout(15_000), headers: this.hdr(key) });
+      if (!st.ok) return { ok: false, status: 502, error: `anthropic answered ${st.status}` };
+      s = (await st.json()) as typeof s;
+      if (s.processing_status === 'ended' && s.results_url && !meta.done) {
+        // The key goes only to Anthropic's own host.
+        if (!s.results_url.startsWith('https://api.anthropic.com/')) return { ok: false, status: 502, error: 'results_url is not on api.anthropic.com' };
+        const rr = await f(s.results_url, { redirect: 'error', signal: AbortSignal.timeout(30_000), headers: this.hdr(key) });
+        if (!rr.ok) return { ok: false, status: 502, error: `anthropic answered ${rr.status} for the results` };
+        body = await rr.text();
+      }
+    } catch (e) {
+      return { ok: false, status: 502, error: `the batch read failed: ${e instanceof Error ? e.message.slice(0, 100) : 'unknown'}` };
+    }
     const counts = s.request_counts ?? {};
     if (s.processing_status !== 'ended' || !s.results_url) return { ok: true, batchId, processing: s.processing_status, counts };
     if (meta.done) return { ok: false, status: 409, error: 'this batch was already read and recorded' };
-    const rr = await f(s.results_url, { redirect: 'error', signal: AbortSignal.timeout(30_000), headers: this.hdr(key) });
-    if (!rr.ok) return { ok: false, status: 502, error: `anthropic answered ${rr.status} for the results` };
+    // Parse every line first, then record. A read that fails above records nothing, so a retry cannot count twice.
+    type Line = { custom_id?: string; result?: { type?: string; message?: { content?: Array<{ type: string; text?: string }>; usage?: Record<string, number> }; error?: { message?: string } } };
+    const lines: Line[] = [];
+    let unreadable = 0;
+    for (const line of body.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        lines.push(JSON.parse(line) as Line);
+      } catch {
+        unreadable++;
+      }
+    }
+    meta.done = true;
+    this.pending.set(batchId, meta);
+    this.o.tracker.release(meta.reservedUsd);
     const now = (this.o.now?.() ?? new Date()).toISOString();
     const results: BatchResultItem[] = [];
-    for (const line of (await rr.text()).split('\n')) {
-      if (!line.trim()) continue;
-      let r: { custom_id?: string; result?: { type?: string; message?: { content?: Array<{ type: string; text?: string }>; usage?: Record<string, number>; stop_reason?: string }; error?: { message?: string } } };
-      try {
-        r = JSON.parse(line);
-      } catch {
-        continue;
-      }
+    for (const r of lines) {
       const id = r.custom_id ?? '';
       const m = r.result?.message;
       const text = (m?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
@@ -162,9 +204,6 @@ export class Batcher {
       this.o.tracker.record(record);
       results.push({ id, ok, text, ...(ok ? {} : { error: record.error }), record });
     }
-    meta.done = true;
-    this.o.tracker.release(meta.reservedUsd);
-    this.pending.set(batchId, meta);
-    return { ok: true, batchId, processing: 'ended', counts, results };
+    return { ok: true, batchId, processing: 'ended', counts, results, ...(unreadable ? { unreadableLines: unreadable } : {}) };
   }
 }
