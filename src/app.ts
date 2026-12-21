@@ -1,5 +1,6 @@
 import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
+import { JOB_CLASSES } from "./jobs";
 import { handleAsk, handleBatch, handleChat, handleMode, handleRecord, type Llm } from "./routes";
 import { handleCompletions } from "./cortex/openai";
 
@@ -70,6 +71,7 @@ export function createApp({ verifier, checks = {}, llm, fetchImpl, coderIdleMs, 
         return Response.json({ examined: calls.length, calls });
       }
       if (llm?.cortex && pathname === "/api/llm/cortex") return Response.json(llm.cortex.status());
+      if (llm && pathname === "/api/llm/jobs") return Response.json({ examined: Object.keys(JOB_CLASSES).length, classes: JOB_CLASSES });
       if (llm && pathname === "/api/llm/usage") {
         const spent = llm.tracker.monthSpend(HOSTED);
         return Response.json({ ...llm.tracker.usage(), capUsd: llm.capUsd, hostedSpendUsd: spent, remainingUsd: Math.max(0, llm.capUsd - spent), queueDepth: llm.gateway.depth(), links: llm.links?.() ?? null });

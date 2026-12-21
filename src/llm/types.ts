@@ -21,6 +21,12 @@ export interface LlmRequest {
   lane?: string;
   /** Ollama only: the context window for a plain prompt. A chat request sets it in `chat.numCtx`. */
   numCtx?: number;
+  /** A job class (`cortex/fast`, see src/jobs.ts). It fills priority, maxTokens, numCtx and idempotent where the request left them unset. */
+  job?: string;
+  /** Safe to run twice. A timeout then retries once, as a second audited call. Without it a timeout propagates. */
+  idempotent?: boolean;
+  /** Ollama only: a JSON schema the reply must follow, passed through as Ollama's `format`. */
+  jsonSchema?: Record<string, unknown>;
   /** A chat-shaped request (Ollama only): messages, tools and a JSON format. When set, `prompt` is ignored. */
   chat?: ChatInput;
 }
@@ -29,7 +35,7 @@ export interface LlmRequest {
 export interface ChatInput {
   messages: Array<Record<string, unknown>>;
   tools?: Array<Record<string, unknown>>;
-  format?: 'json';
+  format?: 'json' | Record<string, unknown>;
   numCtx?: number;
 }
 
@@ -48,6 +54,10 @@ export interface CallRecord {
   traceId?: string;
   /** Every Ollama or Cortex lane the call tried, in order. More than one means a failover. */
   hops?: string[];
+  /** The job class, when the caller named one. */
+  job?: string;
+  /** True on the second attempt of an idempotent call whose first attempt timed out. */
+  retry?: boolean;
   promptHash: string;
   responseHash: string;
   promptChars: number;
