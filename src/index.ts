@@ -1,4 +1,4 @@
-import { createApp } from "./app";
+import { createApp, keyVersion } from "./app";
 import { CallerTokenError, parseCallerTokens } from "./callers";
 import { createJwksFetcher, createVerifier } from "./auth";
 import { ConfigError, loadConfig } from "./config";
@@ -35,7 +35,7 @@ try {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
-  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks }) });
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, info: { ask_token_version: keyVersion(process.env.LLM_ASK_TOKEN_VERSION) } }) });
   start();
   console.log(`listening on :${config.port}`);
 } catch (e) {

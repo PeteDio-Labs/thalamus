@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createApp } from "./app";
+import { createApp, keyVersion } from "./app";
 import { Gateway, Tracker } from "./llm";
 import { createVerifier } from "./auth";
 import { ConfigError, loadConfig } from "./config";
@@ -42,6 +42,21 @@ describe("config fails closed", () => {
   });
   test("a bad PORT throws instead of defaulting", () => {
     expect(() => loadConfig({ ...good, PORT: "abc" })).toThrow(ConfigError);
+  });
+});
+
+describe("/health key version", () => {
+  test("reports the version the deploy passed, never a value", async () => {
+    const res = await call(createApp({ verifier, checks: { db: async () => true }, info: { ask_token_version: keyVersion("3") } }), "/health");
+    expect(await res.json()).toEqual({ ask_token_version: 3, ok: true, db: true });
+  });
+  test("reports null when the deploy passed none, and a down check still answers 503", async () => {
+    const res = await call(createApp({ verifier, checks: { db: async () => false }, info: { ask_token_version: keyVersion(undefined) } }), "/health");
+    expect(res.status).toBe(503);
+    expect((await res.json()).ask_token_version).toBeNull();
+  });
+  test("keyVersion takes only a positive integer", () => {
+    expect([keyVersion("12"), keyVersion(" 7 "), keyVersion("0"), keyVersion("abc"), keyVersion("1.5"), keyVersion("")]).toEqual([12, 7, null, null, null, null]);
   });
 });
 
