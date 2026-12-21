@@ -1,6 +1,6 @@
 import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
-import { handleAsk, handleChat, type Llm } from "./routes";
+import { handleAsk, handleBatch, handleChat, type Llm } from "./routes";
 import { handleDoor, type Doors } from "./doors";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
@@ -45,6 +45,8 @@ export function createApp({ verifier, checks = {}, llm, doors }: Deps) {
 
     // Service callers (pete-bot, the explainer) cannot present an Access JWT, so /v1/ask has its own bearer.
     if (llm && pathname === "/v1/ask" && req.method === "POST") return handleAsk(req, llm);
+
+    if (llm && (pathname === "/v1/batch" || pathname.startsWith("/v1/batch/"))) return handleBatch(req, llm, pathname);
 
     if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
 
