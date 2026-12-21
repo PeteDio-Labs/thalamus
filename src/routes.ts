@@ -244,7 +244,7 @@ export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
   const unknown = Object.keys(b).filter((k) => !RECORD_FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
   // A per-caller token fixes the caller, as on /v1/ask: a body that names another one is a 403.
-  const who = callerFor(id, b.caller);
+  const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
   if (typeof b.model !== "string" || !/^[\w.-]{1,60}$/.test(b.model)) return Response.json({ error: "model must match [A-Za-z0-9_.-], 1-60 chars" }, { status: 400 });
   if (b.effort !== "low" && b.effort !== "medium" && b.effort !== "high") return Response.json({ error: "effort must be low, medium or high" }, { status: 400 });

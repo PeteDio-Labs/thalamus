@@ -81,6 +81,9 @@ describe("routes with caller tokens", () => {
     expect((await rec({ ...goodRec, caller: "codex-review" }, "legacy-secret")).status).toBe(201);
     expect((await rec(goodRec, "legacy-secret")).status).toBe(400);
   });
+  test("record: the legacy token cannot record as a caller that has its own token", async () => {
+    expect((await rec({ ...goodRec, caller: "reflex" }, "legacy-secret")).status).toBe(403);
+  });
   test("a matching body caller is accepted", async () => {
     expect((await ask(mk(), { caller: "reflex", provider: "ollama", prompt: "x" }, T1)).status).toBe(200);
   });
