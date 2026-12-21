@@ -11,6 +11,7 @@ import { anthropicProvider, ollamaProvider, type Effort } from './providers';
 import { KeyHolder, VaultKeySource } from './keys';
 import { LinkMonitor } from './links';
 import { OllamaPool, parseLanes } from './pool';
+import { Batcher } from './batch';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
@@ -24,6 +25,8 @@ export interface Runtime {
   tracker: Tracker;
   holder: KeyHolder;
   links: LinkMonitor;
+  /** The hosted batch lane. Absent when LLM_ANTHROPIC_ENABLED is off. */
+  batcher?: Batcher;
   capUsd: number;
   /** Starts the Vault key loader and the link monitor. Returns a stop function. */
   start: () => () => void;
@@ -93,6 +96,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
       stopLinks();
     };
   };
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, capUsd, start };
+  const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, batcher, capUsd, start };
   return rt;
 }
