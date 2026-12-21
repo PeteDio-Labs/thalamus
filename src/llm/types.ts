@@ -36,6 +36,8 @@ export interface CallRecord {
   caller: string;
   provider: Provider;
   model: string;
+  /** The Ollama lane that served the call. Absent on hosted calls and on records written before the pool. */
+  lane?: string;
   promptHash: string;
   responseHash: string;
   promptChars: number;
@@ -57,6 +59,8 @@ export interface ProviderReply {
   /** Ollama's reply message, with any tool_calls, for a chat request. */
   message?: Record<string, unknown>;
   doneReason?: string;
+  /** The Ollama lane that answered, when the pool has more than one. */
+  lane?: string;
   tokensIn: number;
   tokensOut: number;
   /** Anthropic prompt-cache tokens. `tokensIn` excludes them. Absent means none. */

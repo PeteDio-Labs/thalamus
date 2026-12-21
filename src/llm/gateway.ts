@@ -109,7 +109,7 @@ export class Gateway {
           const cacheRead = r.cacheReadTokens ?? 0;
           const cacheWrite = r.cacheWriteTokens ?? 0;
           const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
-          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
+          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(r.lane ? { lane: r.lane } : {}), ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
           // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.
@@ -120,7 +120,7 @@ export class Gateway {
             : e instanceof UsageError
               ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, cacheReadTokens: e.cacheReadTokens, cacheWriteTokens: e.cacheWriteTokens, costUsd: costUsd(setup, e.tokensIn, e.tokensOut, e.cacheReadTokens, e.cacheWriteTokens) }
               : {};
-          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
+          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...((e as { lane?: string }).lane ? { lane: (e as { lane: string }).lane } : {}), ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
         }
