@@ -4,6 +4,7 @@
  * one tracker record whatever happened. A refusal is a record too, so the audit shows what did not run.
  */
 import { randomUUID } from 'node:crypto';
+import { applyJob } from '../jobs';
 import { PriorityQueue, QueueFullError } from './queue';
 import { Tracker, callId, sha } from './tracker';
 import { HOSTED, UsageError, type CallResult, type LlmRequest, type Provider, type ProviderCall, type CallRecord } from './types';
@@ -59,8 +60,23 @@ export class Gateway {
     return Object.fromEntries([...this.queues].map(([p, q]) => [p, q.depth]));
   }
 
-  async ask(req: LlmRequest): Promise<AskResult> {
+  /**
+   * Runs one call. An idempotent call that times out runs once more, and the retry is its own audited record
+   * (`retry: true`, id from `<requestId>#retry`), so the audit shows both attempts and the cap counts both.
+   */
+  async ask(input: LlmRequest): Promise<AskResult> {
+    const r = await this.attempt(input);
+    const applied = applyJob(input);
+    const idempotent = 'req' in applied ? applied.req.idempotent : input.idempotent;
+    if (r.record.result !== 'timeout' || !idempotent) return r;
+    return this.attempt({ ...input, requestId: `${input.requestId ?? r.record.id}#retry` }, true);
+  }
+
+  private async attempt(input: LlmRequest, retry = false): Promise<AskResult> {
     const now = this.o.now ?? (() => new Date());
+    const applied = applyJob(input);
+    // An unknown class still needs a record, so the request is kept as sent and the error is raised below.
+    const req = 'req' in applied ? applied.req : input;
     const setup = this.o.providers[req.provider];
     const enqueued = Date.now();
     const base = {
@@ -68,6 +84,8 @@ export class Gateway {
       at: now().toISOString(),
       caller: req.caller,
       provider: req.provider,
+      ...(req.job ? { job: req.job } : {}),
+      ...(retry ? { retry: true } : {}),
       model: setup?.model ?? 'unconfigured',
       promptHash: sha(req.chat ? JSON.stringify(req.chat) : `${req.system ?? ''}\u0000${req.prompt}`),
       promptChars: req.chat ? JSON.stringify(req.chat).length : req.prompt.length + (req.system?.length ?? 0),
@@ -91,6 +109,8 @@ export class Gateway {
       return { ok: result === 'ok', text, record, ...more };
     };
 
+    if ('error' in applied) return finish('error', { error: applied.error });
+    if (req.jsonSchema && req.provider !== 'ollama') return finish('error', { error: 'jsonSchema applies to ollama only' });
     if ((req.lane || req.numCtx) && req.provider !== 'ollama') return finish('error', { error: 'lane and numCtx apply to ollama only' });
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
     if (!setup) return finish('error', { error: `provider ${req.provider} is not configured` });
@@ -113,7 +133,7 @@ export class Gateway {
           const cacheRead = r.cacheReadTokens ?? 0;
           const cacheWrite = r.cacheWriteTokens ?? 0;
           const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
-          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(r.lane ? { lane: r.lane } : {}), ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
+          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(r.lane ? { lane: r.lane } : {}), ...(r.model ? { model: r.model } : {}), ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
           // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.

@@ -29,12 +29,23 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 
 | Route | Auth | Use |
 |---|---|---|
-| `POST /v1/ask` | bearer `LLM_ASK_TOKEN` (empty refuses all) | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
-| `POST /v1/chat` | bearer `LLM_ASK_TOKEN` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
-| `POST /v1/batch` | bearer `LLM_ASK_TOKEN` | Submit 1-100 `requests` (`id`, `prompt`, optional `system`, `maxTokens`) to the Message Batches API at half price. `provider` is `haiku`, `sonnet` or `opus`. The gateway holds the worst case against the monthly cap while the batch runs, and answers 429 when it would pass the cap. Returns 202 with `batchId`. Off when the hosted lanes are off. |
-| `GET /v1/batch/<id>` | bearer `LLM_ASK_TOKEN` | Status and counts. Once the batch has ended, the texts, and one audit record per request at half price. A batch is read once. After a gateway restart, add `?caller=<name>&provider=<name>`. |
+| `POST /v1/ask` | bearer from `LLM_CALLER_TOKENS` (one per caller), or the legacy `LLM_ASK_TOKEN` | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
+| `POST /v1/chat` | same bearers as `/v1/ask` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
+| `POST /v1/batch` | same bearers as `/v1/ask` | Submit 1-100 `requests` (`id`, `prompt`, optional `system`, `maxTokens`) to the Message Batches API at half price. `provider` is `haiku`, `sonnet` or `opus`. The gateway holds the worst case against the monthly cap while the batch runs, and answers 429 when it would pass the cap. Returns 202 with `batchId`. Off when the hosted lanes are off. |
+| `GET /v1/batch/<id>` | same bearers as `/v1/ask` | Status and counts. Once the batch has ended, the texts, and one audit record per request at half price. A batch is read once. After a gateway restart, add `?caller=<name>&provider=<name>`. |
 | `GET /api/llm/calls?limit=` | Access JWT | Recent audit records, with a count of records examined. |
+| `POST /v1/record` | `LLM_ASK_TOKEN` bearer | Writes one audit record for a model call that ran elsewhere, such as a Codex review on 248 (`PET-1214`). It runs no model, and the record has no text, tokens or cost. Fields: `caller`, `model`, `effort`, `seconds`, `result` (`ok`, `error`, `timeout`, `rate_limited`), `requestId`. |
 | `GET /api/llm/usage` | Access JWT | This month's calls, tokens and cost per model, the cap and queue depth. |
+
+### Job classes, schemas and retries (PET-1074)
+
+`POST /v1/ask` and `POST /v1/chat` take three more fields. `GET /api/llm/jobs` (Access JWT) lists the classes.
+
+| Field | Routes | Effect |
+| --- | --- | --- |
+| `job` | ask, chat | A class: `cortex/fast` (priority 0, 300 tokens, 4K window, idempotent), `cortex/think` (1500 tokens, 16K window) or `cortex/tools` (1024 tokens, 8K window). It fills `priority`, `maxTokens`, `numCtx` and `idempotent` where the request left them unset. A field you set wins. An unknown class is a 502 with the reason on the record. The record carries `job`. |
+| `idempotent` | ask, chat | `true` retries once on a timeout. The retry is its own audited record with `retry: true`, and the cap counts both. An error, a refusal or a full queue is never retried. Set it only on a call with no side effects. |
+| `jsonSchema` | ask | Ollama only. A JSON schema object (under 20 KB), passed through as Ollama's `format`. On `/v1/chat`, `format` takes the word `json` or a schema object. |
 
 ### The model doors (`src/doors/`)
 
@@ -52,6 +63,7 @@ The image and Whisper lanes need a server that speaks the OpenAI route. Thalamus
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
 | `LLM_OLLAMA_LANES` | unset | Round robin across Ollama servers: `name=url` or `name=url\|model`, comma-separated. A call goes to the next idle lane. A lane that refuses a connection is skipped for 30 s. Each lane runs one call at a time. A malformed value is ignored and `LLM_OLLAMA_URL` runs alone. Each record names its `lane`. A `POST /v1/ask` body may add `lane` (run there only, no failover) and `numCtx` (2048-32768, Ollama only) for benchmarks. |
+| `LLM_CALLER_TOKENS` | unset | One bearer per caller: `reflex=<token>,pulse=<token>`, each token at least 24 characters. The token fixes the audit `caller`: a body `caller` is optional, and one that names another caller is a 403. A malformed entry, a duplicate or a shared token stops startup with exit 2. The legacy `LLM_ASK_TOKEN` still works, trusts the body `caller`, and is retired by unsetting it once every caller has its own token. |
 | `LLM_BIND` | `127.0.0.1` | The listen address. The default keeps the service on the host. |
 | `LLM_ANTHROPIC_ENABLED` | off | Turns on the hosted lanes (`haiku`, `sonnet`, `opus`). With it on, the gateway reads the key from Vault. With it off, no hosted lane exists, and an `ANTHROPIC_API_KEY` in the environment is ignored. |
 | `LLM_VAULT_ADDR`, `LLM_VAULT_CACERT` | none | Vault's address and the PEM file of the CA that signed its certificate. |
@@ -60,6 +72,29 @@ The image and Whisper lanes need a server that speaks the OpenAI route. Thalamus
 | `LLM_ANTHROPIC_MONTHLY_CAP_USD` | 100 (`LLM_HAIKU_MONTHLY_CAP_USD` still works) | One cap for all hosted lanes together. |
 | `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
 | `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
+
+### Cortex: the GPU pool (`src/cortex/`)
+
+Cortex puts several Ollama lanes behind the `ollama` provider (PET-1066). It is off until `LLM_CORTEX_LANES` is set, and then `/v1/ask` and `/v1/chat` pick a lane for each call. A lane is one Ollama endpoint on one card. It has a role, `boost` (preferred) or `floor` (always serves), and a model per need: `short` (the default), `long` (a prompt over about 6,000 tokens or a `numCtx` over 8K, run at 32K context) and `coder`.
+
+| Mode | Where a request goes |
+|---|---|
+| `normal` | The boost lane first, then the floor lane. A lane that is down sorts last. |
+| `coding` | Only the floor lane, because the boost lane holds the coder. A coder request goes to a lane that has a `coder` model. |
+
+A request to `POST /v1/chat/completions` opens a coding lease. The lease stays open while a coder request runs and for `LLM_CODING_IDLE_MS` after the last one ends. When it ends, Cortex asks the boost lane to unload the coder, so the 14B loads at once. A fallback to the next lane happens only when the failure proves the request never left (a refused or unreachable connection). A timeout propagates, as it does for every client of this gateway.
+
+| Route | Auth | Use |
+|---|---|---|
+| `POST /v1/chat/completions` | bearer from `LLM_CODER_TOKENS` | OpenAI-shaped, with streaming and tool calls, for Qwen Code and similar CLIs. The lane's own OpenAI endpoint serves it. The caller cannot pick the model or lane. The body is capped at 2 MB, with two requests in flight. Each call writes one audit record with its lane, model and tokens. |
+| `POST /v1/mode` | bearer `LLM_ASK_TOKEN` | Force `coding` or `normal` for 1 to 480 minutes, or send `auto`. |
+| `GET /api/llm/cortex` | Access JWT | Mode, lease end, override, and each lane's health. |
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LLM_CORTEX_LANES` | unset (Cortex off) | A JSON array of lanes: `{"id":"laptop","url":"http://192.168.50.182:11434","role":"boost","models":{"short":"qwen3-gpu:14b","long":"qwen3:8b","coder":"qwen2.5-coder:14b"}}`. It needs a `floor` lane with a `short` model. A malformed list stops startup. |
+| `LLM_CODER_TOKENS` | none | `name=token,name2=token2`. A token is at least 24 characters. With none set, the coder route refuses every request. It needs `LLM_CORTEX_LANES`. |
+| `LLM_CODING_IDLE_MS` | `600000` | How long the lease stays open after the last coder request. |
 
 ### The hosted key
 

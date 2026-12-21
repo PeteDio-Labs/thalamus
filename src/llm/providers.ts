@@ -1,9 +1,10 @@
 import { UsageError, type ProviderCall } from './types';
 
 /** Ollama /api/chat. `think:false`, because a thinking Qwen3 spends its output limit on reasoning (see lab/ollama.ts). */
-export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof fetch = fetch): ProviderCall {
+export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof fetch = fetch, defaultNumCtx?: number): ProviderCall {
   return async (req, signal) => {
     const c = req.chat;
+    const numCtx = c?.numCtx ?? req.numCtx ?? defaultNumCtx;
     const res = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
       method: 'POST',
       signal,
@@ -12,9 +13,9 @@ export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof
         model,
         stream: false,
         think: false,
-        ...(c?.format ? { format: c.format } : {}),
+        ...(c?.format ? { format: c.format } : req.jsonSchema ? { format: req.jsonSchema } : {}),
         ...(c?.tools?.length ? { tools: c.tools } : {}),
-        options: { num_predict: req.maxTokens ?? 512, ...(c ? { temperature: 0, ...(c.numCtx ? { num_ctx: c.numCtx } : {}) } : req.numCtx ? { num_ctx: req.numCtx } : {}) },
+        options: { num_predict: req.maxTokens ?? 512, ...(c ? { temperature: 0 } : {}), ...(numCtx ? { num_ctx: numCtx } : {}) },
         messages: c ? c.messages : [...(req.system ? [{ role: 'system', content: req.system }] : []), { role: 'user', content: req.prompt }],
       }),
     });

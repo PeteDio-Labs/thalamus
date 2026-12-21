@@ -1,5 +1,5 @@
 /** Shared shapes for the model queue and the call tracker (PET llm-gateway). */
-export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus';
+export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus' | 'codex';
 
 /** The hosted lanes. They share one monthly cap, because they draw on one credit balance. */
 export const HOSTED: readonly Provider[] = ['haiku', 'sonnet', 'opus'];
@@ -19,6 +19,12 @@ export interface LlmRequest {
   lane?: string;
   /** Ollama only: the context window for a plain prompt. A chat request sets it in `chat.numCtx`. */
   numCtx?: number;
+  /** A job class (`cortex/fast`, see src/jobs.ts). It fills priority, maxTokens, numCtx and idempotent where the request left them unset. */
+  job?: string;
+  /** Safe to run twice. A timeout then retries once, as a second audited call. Without it a timeout propagates. */
+  idempotent?: boolean;
+  /** Ollama only: a JSON schema the reply must follow, passed through as Ollama's `format`. */
+  jsonSchema?: Record<string, unknown>;
   /** A chat-shaped request (Ollama only): messages, tools and a JSON format. When set, `prompt` is ignored. */
   chat?: ChatInput;
 }
@@ -27,7 +33,7 @@ export interface LlmRequest {
 export interface ChatInput {
   messages: Array<Record<string, unknown>>;
   tools?: Array<Record<string, unknown>>;
-  format?: 'json';
+  format?: 'json' | Record<string, unknown>;
   numCtx?: number;
 }
 
@@ -42,6 +48,10 @@ export interface CallRecord {
   model: string;
   /** The Ollama lane that served the call. Absent on hosted calls and on records written before the pool. */
   lane?: string;
+  /** The job class, when the caller named one. */
+  job?: string;
+  /** True on the second attempt of an idempotent call whose first attempt timed out. */
+  retry?: boolean;
   promptHash: string;
   responseHash: string;
   promptChars: number;
@@ -63,8 +73,10 @@ export interface ProviderReply {
   /** Ollama's reply message, with any tool_calls, for a chat request. */
   message?: Record<string, unknown>;
   doneReason?: string;
-  /** The Ollama lane that answered, when the pool has more than one. */
+  /** The Ollama or Cortex lane that answered. */
   lane?: string;
+  /** The model that answered, when Cortex is on. */
+  model?: string;
   tokensIn: number;
   tokensOut: number;
   /** Anthropic prompt-cache tokens. `tokensIn` excludes them. Absent means none. */
