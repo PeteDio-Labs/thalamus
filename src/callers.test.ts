@@ -69,6 +69,18 @@ describe("routes with caller tokens", () => {
   test("a body that names another caller is 403", async () => {
     expect((await ask(mk(), { caller: "pulse", provider: "ollama", prompt: "x" }, T1)).status).toBe(403);
   });
+  const rec = (body: unknown, token: string) =>
+    mk()(new Request("http://x/v1/record", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
+  const goodRec = { model: "gpt-5-codex", effort: "high", seconds: 1, result: "ok", requestId: "r-1" };
+  test("record: a per-caller token fixes the caller, and another caller's name is 403", async () => {
+    expect((await rec({ ...goodRec, caller: "pulse" }, T1)).status).toBe(403);
+    const ok = await rec(goodRec, T1);
+    expect(ok.status).toBe(201);
+  });
+  test("record: the legacy token still names its caller in the body, and needs one", async () => {
+    expect((await rec({ ...goodRec, caller: "codex-review" }, "legacy-secret")).status).toBe(201);
+    expect((await rec(goodRec, "legacy-secret")).status).toBe(400);
+  });
   test("a matching body caller is accepted", async () => {
     expect((await ask(mk(), { caller: "reflex", provider: "ollama", prompt: "x" }, T1)).status).toBe(200);
   });
