@@ -15,6 +15,14 @@ describe("parseCallerTokens", () => {
   test("reads two callers", () => {
     expect(parseCallerTokens(`reflex=${T1}, pulse=${T2}`).entries.map((e) => e.caller)).toEqual(["reflex", "pulse"]);
   });
+  test("a bare token in the list is never echoed in the error", () => {
+    try {
+      parseCallerTokens(T1);
+      throw new Error("did not throw");
+    } catch (e) {
+      expect((e as Error).message).not.toContain(T1.slice(0, 8));
+    }
+  });
   test("a malformed entry throws instead of being skipped", () => {
     for (const bad of ["reflex", `=${T1}`, `Bad Name=${T1}`, "reflex=short", `reflex=${T1},reflex=${T2}`, `a=${T1},b=${T1}`]) {
       expect(() => parseCallerTokens(bad)).toThrow(CallerTokenError);
@@ -67,6 +75,21 @@ describe("routes with caller tokens", () => {
   test("the legacy token still needs a body caller", async () => {
     expect((await ask(mk(), { provider: "ollama", prompt: "x" }, "legacy-secret")).status).toBe(400);
     expect((await ask(mk(), { caller: "old", provider: "ollama", prompt: "x" }, "legacy-secret")).status).toBe(200);
+  });
+  test("the legacy token cannot borrow a caller that has its own token", async () => {
+    expect((await ask(mk(), { caller: "reflex", provider: "ollama", prompt: "x" }, "legacy-secret")).status).toBe(403);
+  });
+  test("/v1/chat applies the same rules", async () => {
+    const chat = (body: unknown, token: string) =>
+      mk()(new Request("http://x/v1/chat", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
+    const msgs = [{ role: "user", content: "x" }];
+    expect((await chat({ caller: "pulse", messages: msgs }, T1)).status).toBe(403);
+    expect((await chat({ messages: msgs }, "wrong")).status).toBe(401);
+    expect((await chat({ messages: msgs }, T1)).status).toBe(200);
+  });
+  test("a bare token with no Bearer prefix is 401", async () => {
+    const r = await mk()(new Request("http://x/v1/ask", { method: "POST", headers: { authorization: T1 }, body: JSON.stringify({ provider: "ollama", prompt: "x" }) }));
+    expect(r.status).toBe(401);
   });
   test("an unknown token is 401", async () => {
     expect((await ask(mk(), { provider: "ollama", prompt: "x" }, "wrong")).status).toBe(401);

@@ -25,11 +25,13 @@ export function parseCallerTokens(raw: string | undefined): CallerAuth {
   if (!text) return { entries };
   const seenCallers = new Set<string>();
   const seenDigests = new Set<string>();
-  for (const part of text.split(",")) {
+  for (const [n, part] of text.split(",").entries()) {
     const i = part.indexOf("=");
+    // Name nothing from an entry that has no "=": it may be a bare token.
+    if (i < 1) throw new CallerTokenError(`LLM_CALLER_TOKENS: entry ${n + 1} is not in caller=token form`);
     const caller = part.slice(0, i).trim();
     const token = part.slice(i + 1).trim();
-    if (i < 1 || !CALLER.test(caller)) throw new CallerTokenError(`LLM_CALLER_TOKENS: bad caller name "${caller.slice(0, 40)}"`);
+    if (!CALLER.test(caller)) throw new CallerTokenError(`LLM_CALLER_TOKENS: entry ${n + 1} has a bad caller name`);
     if (token.length < MIN_TOKEN) throw new CallerTokenError(`LLM_CALLER_TOKENS: the token for ${caller} is under ${MIN_TOKEN} characters`);
     const digest = sha(token);
     if (seenCallers.has(caller)) throw new CallerTokenError(`LLM_CALLER_TOKENS: ${caller} appears twice`);
@@ -48,8 +50,9 @@ export type Identity = { kind: "caller"; caller: string } | { kind: "legacy" };
  * caller matched. Returns null for no bearer or an unknown one.
  */
 export function identify(req: Request, auth: CallerAuth | undefined, legacyToken: string): Identity | null {
-  const got = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!got) return null;
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "");
+  if (!m) return null;
+  const got = m[1] as string;
   const d = sha(got);
   let found: string | null = null;
   for (const e of auth?.entries ?? []) if (timingSafeEqual(d, e.digest) && found === null) found = e.caller;

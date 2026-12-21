@@ -24,8 +24,10 @@ function authenticate(req: Request, llm: Llm): Identity | null {
   return identify(req, llm.callers, llm.askToken);
 }
 
-function callerFor(id: Identity, bodyCaller: unknown): { caller: string } | { error: Response } {
+function callerFor(id: Identity, bodyCaller: unknown, callers?: CallerAuth): { caller: string } | { error: Response } {
   if (id.kind === "legacy") {
+    // A name that has its own token is reachable only with that token, so the shared token cannot borrow it.
+    if (typeof bodyCaller === "string" && callers?.entries.some((e) => e.caller === bodyCaller)) return { error: Response.json({ error: "this caller has its own token" }, { status: 403 }) };
     return typeof bodyCaller === "string" && CALLER.test(bodyCaller) ? { caller: bodyCaller } : { error: Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 }) };
   }
   if (bodyCaller !== undefined && bodyCaller !== id.caller) return { error: Response.json({ error: "caller does not match the token" }, { status: 403 }) };
@@ -45,7 +47,7 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
   const unknown = Object.keys(b).filter((k) => !FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
-  const who = callerFor(id, b.caller);
+  const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
   if (b.provider !== "ollama" && b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be ollama, haiku, sonnet or opus" }, { status: 400 });
   if (typeof b.prompt !== "string" || !b.prompt || b.prompt.length > 20_000) return Response.json({ error: "prompt must be 1-20000 chars" }, { status: 400 });
@@ -91,7 +93,7 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
   const unknown = Object.keys(b).filter((k) => !CHAT_FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
-  const who = callerFor(id, b.caller);
+  const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
   const objs = (v: unknown, max: number) => Array.isArray(v) && v.length <= max && v.every((x) => x && typeof x === "object" && !Array.isArray(x));
   if (!objs(b.messages, 200) || (b.messages as unknown[]).length === 0) return Response.json({ error: "messages must be 1-200 objects" }, { status: 400 });
