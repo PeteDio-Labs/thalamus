@@ -1,0 +1,74 @@
+import { describe, expect, test } from "bun:test";
+import { createApp } from "./app";
+import { createVerifier } from "./auth";
+import { CallerTokenError, identify, parseCallerTokens } from "./callers";
+import { Gateway, Tracker } from "./llm";
+
+const T1 = "reflex-token-0123456789abcdef";
+const T2 = "pulse-token-0123456789abcdef0";
+
+describe("parseCallerTokens", () => {
+  test("unset or blank is no per-caller tokens", () => {
+    expect(parseCallerTokens(undefined).entries).toHaveLength(0);
+    expect(parseCallerTokens("  ").entries).toHaveLength(0);
+  });
+  test("reads two callers", () => {
+    expect(parseCallerTokens(`reflex=${T1}, pulse=${T2}`).entries.map((e) => e.caller)).toEqual(["reflex", "pulse"]);
+  });
+  test("a malformed entry throws instead of being skipped", () => {
+    for (const bad of ["reflex", `=${T1}`, `Bad Name=${T1}`, "reflex=short", `reflex=${T1},reflex=${T2}`, `a=${T1},b=${T1}`]) {
+      expect(() => parseCallerTokens(bad)).toThrow(CallerTokenError);
+    }
+  });
+});
+
+describe("identify", () => {
+  const auth = parseCallerTokens(`reflex=${T1},pulse=${T2}`);
+  const req = (h?: string) => new Request("http://x", { headers: h ? { authorization: h } : {} });
+  test("a caller token names its caller", () => {
+    expect(identify(req(`Bearer ${T2}`), auth, "")).toEqual({ kind: "caller", caller: "pulse" });
+  });
+  test("the legacy token is legacy, and only when set", () => {
+    expect(identify(req("Bearer legacy-secret"), auth, "legacy-secret")).toEqual({ kind: "legacy" });
+    expect(identify(req("Bearer legacy-secret"), auth, "")).toBeNull();
+  });
+  test("no bearer or a wrong one is null", () => {
+    expect(identify(req(), auth, "legacy-secret")).toBeNull();
+    expect(identify(req("Bearer nope"), auth, "legacy-secret")).toBeNull();
+  });
+});
+
+describe("routes with caller tokens", () => {
+  const verifier = createVerifier({ teamDomain: "t.example.test", aud: "a", fetchJwks: async () => ({ keys: [] }) });
+  const lines: string[] = [];
+  const mk = () => {
+    const tracker = new Tracker({ line: (l: string) => lines.push(l) });
+    const gateway = new Gateway({
+      tracker,
+      hostedMonthlyCapUsd: 100,
+      providers: { ollama: { model: "m", concurrency: 1, usdPerMTokIn: 0, usdPerMTokOut: 0, timeoutMs: 500, call: async () => ({ text: "hi", tokensIn: 1, tokensOut: 1 }) } },
+    });
+    return createApp({ verifier, llm: { gateway, tracker, askToken: "legacy-secret", capUsd: 100, callers: parseCallerTokens(`reflex=${T1}`) } });
+  };
+  const ask = (app: ReturnType<typeof createApp>, body: unknown, token: string) =>
+    app(new Request("http://x/v1/ask", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
+
+  test("the token fixes the caller when the body omits it", async () => {
+    const res = await ask(mk(), { provider: "ollama", prompt: "x" }, T1);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record: { caller: string } }).record.caller).toBe("reflex");
+  });
+  test("a body that names another caller is 403", async () => {
+    expect((await ask(mk(), { caller: "pulse", provider: "ollama", prompt: "x" }, T1)).status).toBe(403);
+  });
+  test("a matching body caller is accepted", async () => {
+    expect((await ask(mk(), { caller: "reflex", provider: "ollama", prompt: "x" }, T1)).status).toBe(200);
+  });
+  test("the legacy token still needs a body caller", async () => {
+    expect((await ask(mk(), { provider: "ollama", prompt: "x" }, "legacy-secret")).status).toBe(400);
+    expect((await ask(mk(), { caller: "old", provider: "ollama", prompt: "x" }, "legacy-secret")).status).toBe(200);
+  });
+  test("an unknown token is 401", async () => {
+    expect((await ask(mk(), { provider: "ollama", prompt: "x" }, "wrong")).status).toBe(401);
+  });
+});
