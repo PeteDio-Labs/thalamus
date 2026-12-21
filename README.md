@@ -47,6 +47,12 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
 | `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
 
+### The Kafka call feed
+
+Set `KAFKA_BROKERS` (comma-separated `host:port`) to publish one JSON message per audited call to the topic `KAFKA_TOPIC` (default `llm.calls`). The log warehouse reads it. With `KAFKA_BROKERS` unset or blank the feed is off and nothing loads. A message holds `id`, `ts`, `model`, `gpu_lane`, `tokens_in`, `tokens_out`, `latency_ms`, `status`, `caller` and `cost`. It never holds prompt text, response text or an error message. `gpu_lane` is the Ollama lane, or the provider for a hosted call.
+
+The feed never slows or fails a call. A record goes onto a buffer of 1,000 and a timer sends batches every second. When the buffer is full the oldest record drops. When a send fails, its batch drops. `GET /health` shows the counters under `emitter` (`enabled`, `buffered`, `sent`, `droppedFull`, `droppedFailed`, `lastError`), and a `kafka emitter: dropped N records` line prints when the count changes. A dropping feed does not turn `/health` red: the feed is not a dependency of a call. The producer is `kafkajs`, which loads only when the feed is on. The broker must already have the topic, because the producer does not create it.
+
 ### The hosted key
 
 With the flag on, the gateway starts without a key and asks Vault for it. Vault seals every night around 02:45, so a failed read is normal: the gateway keeps any key it already holds, records why the read failed, and retries every minute until it has one, then refreshes every six hours. Until a key loads, a hosted call returns an error record that names Vault. The key stays in memory. It is never logged, never in an audit record and never in a link report.

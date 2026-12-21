@@ -11,7 +11,7 @@ try {
     aud: config.accessAud,
     fetchJwks: createJwksFetcher(config.teamDomain),
   });
-  const { gateway, tracker, links, capUsd, start } = await getLlm();
+  const { gateway, tracker, links, capUsd, emitter, start } = await getLlm();
   // Read this month's hosted spend back from Loki before serving, so a restart does not reset the cap.
   const restored = await tracker.restoreSpend();
   console.log(`spend restore: ${restored.ok ? `read ${restored.examined} records, restored $${restored.restoredUsd.toFixed(4)}` : `failed (${restored.error}); the cap may undercount this month`}`);
@@ -28,8 +28,9 @@ try {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
-  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks }) });
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, emitterStats: emitter ? () => emitter.stats() : undefined }) });
   start();
+  console.log(emitter ? `kafka emitter: on, topic ${emitter.stats().topic}` : "kafka emitter: off (KAFKA_BROKERS is unset)");
   console.log(`listening on :${config.port}`);
 } catch (e) {
   if (!(e instanceof ConfigError)) throw e;

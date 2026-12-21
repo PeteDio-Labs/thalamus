@@ -1,5 +1,6 @@
 import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
+import { DISABLED, type EmitterStats } from "./llm/emitter";
 import { handleAsk, handleChat, type Llm } from "./routes";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
@@ -12,10 +13,12 @@ export interface Deps {
   checks?: Checks;
   /** The model gateway. Without it the llm routes answer 404. */
   llm?: Llm;
+  /** The Kafka feed's counters, shown on /health. The feed is never a health check: a broker outage drops records and fails no call. */
+  emitterStats?: () => EmitterStats;
 }
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
-export function createApp({ verifier, checks = {}, llm }: Deps) {
+export function createApp({ verifier, checks = {}, llm, emitterStats }: Deps) {
   return async function handle(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
 
@@ -37,7 +40,7 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
         }),
       );
       const ok = Object.values(flags).every(Boolean);
-      return Response.json({ ok, ...flags }, { status: ok ? 200 : 503 });
+      return Response.json({ ok, ...flags, emitter: emitterStats?.() ?? DISABLED }, { status: ok ? 200 : 503 });
     }
 
     // Service callers (pete-bot, the explainer) cannot present an Access JWT, so /v1/ask has its own bearer.

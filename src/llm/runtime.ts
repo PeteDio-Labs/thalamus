@@ -11,6 +11,7 @@ import { anthropicProvider, ollamaProvider, type Effort } from './providers';
 import { KeyHolder, VaultKeySource } from './keys';
 import { LinkMonitor } from './links';
 import { OllamaPool, parseLanes } from './pool';
+import { emitterFromEnv, type Emitter } from './emitter';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
@@ -25,6 +26,8 @@ export interface Runtime {
   holder: KeyHolder;
   links: LinkMonitor;
   capUsd: number;
+  /** The Kafka call-record feed, or null when KAFKA_BROKERS is unset. */
+  emitter: Emitter | null;
   /** Starts the Vault key loader and the link monitor. Returns a stop function. */
   start: () => () => void;
 }
@@ -33,7 +36,8 @@ let rt: Runtime | null = null;
 
 export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runtime> {
   if (rt) return rt;
-  const tracker = new Tracker({ lokiUrl: env.LLM_LOKI_URL || undefined });
+  const emitter = await emitterFromEnv(env);
+  const tracker = new Tracker({ lokiUrl: env.LLM_LOKI_URL || undefined, onRecord: emitter ? (r) => emitter.emit(r) : undefined });
   const ollamaUrl = env.LLM_OLLAMA_URL || 'http://192.168.50.246:11434';
   const enabled = flag(env.LLM_ANTHROPIC_ENABLED);
   const holder = new KeyHolder(enabled);
@@ -88,11 +92,13 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   const start = () => {
     const stopKeys = source && env.LLM_VAULT_ADDR ? source.start(holder) : () => {};
     const stopLinks = links.start();
+    const stopEmitter = emitter ? emitter.start() : () => {};
     return () => {
       stopKeys();
       stopLinks();
+      stopEmitter();
     };
   };
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, capUsd, start };
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, capUsd, emitter, start };
   return rt;
 }

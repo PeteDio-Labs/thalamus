@@ -23,6 +23,8 @@ export interface TrackerOptions {
   /** Loki's query_range URL. Defaults to the push URL with `/push` swapped for `/query_range`. */
   lokiQueryUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Called once for each accepted record, after it is stored. A throw is ignored: the feed never fails a call. */
+  onRecord?: (r: CallRecord) => void;
 }
 
 export class Tracker {
@@ -50,6 +52,11 @@ export class Tracker {
     const line = JSON.stringify({ event: 'llm_call', ...r });
     (this.opts.line ?? ((s) => process.stdout.write(`${s}\n`)))(line);
     void this.push(line, r.at);
+    try {
+      this.opts.onRecord?.(r);
+    } catch {
+      // The warehouse feed must never fail a model call.
+    }
     return true;
   }
 
