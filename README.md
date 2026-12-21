@@ -37,6 +37,16 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `POST /v1/record` | `LLM_ASK_TOKEN` bearer | Writes one audit record for a model call that ran elsewhere, such as a Codex review on 248 (`PET-1214`). It runs no model, and the record has no text, tokens or cost. Fields: `caller`, `model`, `effort`, `seconds`, `result` (`ok`, `error`, `timeout`, `rate_limited`), `requestId`. |
 | `GET /api/llm/usage` | Access JWT | This month's calls, tokens and cost per model, the cap and queue depth. |
 
+### Job classes, schemas and retries (PET-1074)
+
+`POST /v1/ask` and `POST /v1/chat` take three more fields. `GET /api/llm/jobs` (Access JWT) lists the classes.
+
+| Field | Routes | Effect |
+| --- | --- | --- |
+| `job` | ask, chat | A class: `cortex/fast` (priority 0, 300 tokens, 4K window, idempotent), `cortex/think` (1500 tokens, 16K window) or `cortex/tools` (1024 tokens, 8K window). It fills `priority`, `maxTokens`, `numCtx` and `idempotent` where the request left them unset. A field you set wins. An unknown class is a 502 with the reason on the record. The record carries `job`. |
+| `idempotent` | ask, chat | `true` retries once on a timeout. The retry is its own audited record with `retry: true`, and the cap counts both. An error, a refusal or a full queue is never retried. Set it only on a call with no side effects. |
+| `jsonSchema` | ask | Ollama only. A JSON schema object (under 20 KB), passed through as Ollama's `format`. On `/v1/chat`, `format` takes the word `json` or a schema object. |
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |

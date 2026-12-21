@@ -4,6 +4,7 @@ import { callId, sha } from "./llm/tracker";
 import type { CallRecord } from "./llm/types";
 import type { Cortex, Override } from "./cortex/cortex";
 import type { CoderAuth } from "./cortex/openai";
+import { JOB_NAME } from "./jobs";
 
 export interface Llm {
   gateway: Gateway;
@@ -22,7 +23,7 @@ export interface Llm {
   coderAuth?: CoderAuth;
 }
 
-const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx"]);
+const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema"]);
 const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /**
@@ -41,6 +42,15 @@ function callerFor(id: Identity, bodyCaller: unknown, callers?: CallerAuth): { c
   }
   if (bodyCaller !== undefined && bodyCaller !== id.caller) return { error: Response.json({ error: "caller does not match the token" }, { status: 403 }) };
   return { caller: id.caller };
+}
+
+
+/** Validates the fields both routes share: `job`, `idempotent` and an object `jsonSchema`. Returns an error response or null. */
+function jobFields(b: Record<string, unknown>, schema: boolean): Response | null {
+  if (b.job !== undefined && (typeof b.job !== "string" || !JOB_NAME.test(b.job))) return Response.json({ error: "job must be a class name such as cortex/fast" }, { status: 400 });
+  if (b.idempotent !== undefined && typeof b.idempotent !== "boolean") return Response.json({ error: "idempotent must be true or false" }, { status: 400 });
+  if (schema && b.jsonSchema !== undefined && (!b.jsonSchema || typeof b.jsonSchema !== "object" || Array.isArray(b.jsonSchema) || JSON.stringify(b.jsonSchema).length > 20_000)) return Response.json({ error: "jsonSchema must be an object under 20 KB" }, { status: 400 });
+  return null;
 }
 
 /** POST /v1/ask. Unknown fields are refused. The reply carries the audit record, not only the text. */
@@ -67,9 +77,14 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (!num(b.maxTokens, 1, 2048)) return Response.json({ error: "maxTokens must be 1-2048" }, { status: 400 });
   if (b.lane !== undefined && (typeof b.lane !== "string" || !/^[\w.-]{1,40}$/.test(b.lane))) return Response.json({ error: "lane must match [A-Za-z0-9_.-], 1-40 chars" }, { status: 400 });
   if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
+  const bad = jobFields(b, true);
+  if (bad) return bad;
   const r = await llm.gateway.ask({
     caller: who.caller,
     provider: b.provider,
+    job: b.job as string | undefined,
+    idempotent: b.idempotent as boolean | undefined,
+    jsonSchema: b.jsonSchema as Record<string, unknown> | undefined,
     prompt: b.prompt,
     lane: b.lane as string | undefined,
     numCtx: b.numCtx as number | undefined,
@@ -81,7 +96,7 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502 });
 }
 
-const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens"]);
+const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent"]);
 const CHAT_MAX_BYTES = 200_000;
 
 /**
@@ -107,7 +122,11 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   const objs = (v: unknown, max: number) => Array.isArray(v) && v.length <= max && v.every((x) => x && typeof x === "object" && !Array.isArray(x));
   if (!objs(b.messages, 200) || (b.messages as unknown[]).length === 0) return Response.json({ error: "messages must be 1-200 objects" }, { status: 400 });
   if (b.tools !== undefined && !objs(b.tools, 50)) return Response.json({ error: "tools must be up to 50 objects" }, { status: 400 });
-  if (b.format !== undefined && b.format !== "json") return Response.json({ error: "format must be json" }, { status: 400 });
+  // `format` is the word json or a JSON schema object, which Ollama enforces (Pulse skills use it).
+  const schemaOk = b.format && typeof b.format === "object" && !Array.isArray(b.format) && JSON.stringify(b.format).length <= 20_000;
+  if (b.format !== undefined && b.format !== "json" && !schemaOk) return Response.json({ error: "format must be json or a JSON schema object under 20 KB" }, { status: 400 });
+  const badJob = jobFields(b, false);
+  if (badJob) return badJob;
   if (b.requestId !== undefined && (typeof b.requestId !== "string" || b.requestId.length > 100)) return Response.json({ error: "requestId must be a string under 100 chars" }, { status: 400 });
   const num = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
   if (!num(b.priority, 0, 9)) return Response.json({ error: "priority must be 0-9" }, { status: 400 });
@@ -116,11 +135,13 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   const r = await llm.gateway.ask({
     caller: who.caller,
     provider: "ollama",
+    job: b.job as string | undefined,
+    idempotent: b.idempotent as boolean | undefined,
     prompt: "",
     requestId: b.requestId as string | undefined,
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
-    chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | undefined, numCtx: b.numCtx as number | undefined },
+    chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | Record<string, unknown> | undefined, numCtx: b.numCtx as number | undefined },
   });
   const m = r.message as { tool_calls?: unknown } | undefined;
   return Response.json(

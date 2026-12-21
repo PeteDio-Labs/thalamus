@@ -13,7 +13,7 @@ export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof
         model,
         stream: false,
         think: false,
-        ...(c?.format ? { format: c.format } : {}),
+        ...(c?.format ? { format: c.format } : req.jsonSchema ? { format: req.jsonSchema } : {}),
         ...(c?.tools?.length ? { tools: c.tools } : {}),
         options: { num_predict: req.maxTokens ?? 512, ...(c ? { temperature: 0 } : {}), ...(numCtx ? { num_ctx: numCtx } : {}) },
         messages: c ? c.messages : [...(req.system ? [{ role: 'system', content: req.system }] : []), { role: 'user', content: req.prompt }],
