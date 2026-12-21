@@ -8,7 +8,7 @@ const mk = (down: string[] = []) => {
   const f = (async (u: string) => {
     const host = new URL(u).host;
     hits.push(host);
-    if (down.includes(host)) throw new TypeError('connection refused');
+    if (down.includes(host)) throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
     return ok.clone();
   }) as unknown as typeof fetch;
   return { hits, f };
@@ -54,6 +54,17 @@ describe('OllamaPool', () => {
   test('fails when every lane refuses', async () => {
     const { f } = mk(['a:1', 'b:1', 'c:1']);
     await expect(new OllamaPool(lanes, { fetchImpl: f }).call(req, new AbortController().signal)).rejects.toThrow('every ollama lane');
+  });
+  test('a reset after the request went out does not move to another lane, and the error names its lane', async () => {
+    const hits: string[] = [];
+    const f = (async (u: string) => { hits.push(u); throw new TypeError('terminated'); }) as unknown as typeof fetch;
+    const e = await new OllamaPool(lanes, { fetchImpl: f }).call(req, new AbortController().signal).catch((x) => x);
+    expect(hits).toHaveLength(1);
+    expect(e.lane).toBe('a');
+  });
+  test('node-style refusal (code under cause) moves on', async () => {
+    const f = (async (u: string) => { if (u.includes('a:1')) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }); return ok.clone(); }) as unknown as typeof fetch;
+    expect((await new OllamaPool(lanes, { fetchImpl: f }).call(req, new AbortController().signal)).lane).toBe('b');
   });
   test('an HTTP error does not move to another lane', async () => {
     const hits: string[] = [];

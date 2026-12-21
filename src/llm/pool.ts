@@ -24,11 +24,17 @@ export function parseLanes(raw: string | undefined, defaultModel: string): Lane[
   return new Set(lanes.map((l) => l.name)).size === lanes.length ? lanes : [];
 }
 
-/** A connection that failed before Ollama read the request. Only these move on to the next lane. */
-function neverSent(e: unknown): boolean {
+const REFUSED = ['ConnectionRefused', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'FailedToOpenSocket'];
+
+/**
+ * A connection that failed before Ollama read the request. Only these move on to the next lane. A reset or a
+ * close can happen after the request went out, so they are not here, and a bare TypeError is not either.
+ * Node's fetch hides the code under `cause`, Bun's carries it on the error.
+ */
+export function neverSent(e: unknown): boolean {
   if (!(e instanceof Error) || e.name === 'AbortError') return false;
-  const code = (e as { code?: string }).code ?? '';
-  return e instanceof TypeError || ['ConnectionRefused', 'ConnectionClosed', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'FailedToOpenSocket', 'ConnectionTimeout'].includes(code);
+  const code = (e as { code?: string }).code ?? ((e as { cause?: { code?: string } }).cause?.code ?? '');
+  return REFUSED.includes(code);
 }
 
 export interface PoolOptions {
@@ -82,7 +88,7 @@ export class OllamaPool {
         this.downUntil.delete(lane.name);
         return { ...r, lane: lane.name };
       } catch (e) {
-        if (!neverSent(e) || signal.aborted) throw e;
+        if (!neverSent(e) || signal.aborted) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.name });
         this.downUntil.set(lane.name, this.now() + (this.o.downMs ?? 30_000));
         last = e;
       } finally {

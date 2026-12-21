@@ -120,7 +120,7 @@ export class Gateway {
             : e instanceof UsageError
               ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, cacheReadTokens: e.cacheReadTokens, cacheWriteTokens: e.cacheWriteTokens, costUsd: costUsd(setup, e.tokensIn, e.tokensOut, e.cacheReadTokens, e.cacheWriteTokens) }
               : {};
-          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
+          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...((e as { lane?: string }).lane ? { lane: (e as { lane: string }).lane } : {}), ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
         }
