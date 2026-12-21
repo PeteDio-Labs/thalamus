@@ -29,10 +29,10 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 
 | Route | Auth | Use |
 |---|---|---|
-| `POST /v1/ask` | bearer `LLM_ASK_TOKEN` (empty refuses all) | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
-| `POST /v1/chat` | bearer `LLM_ASK_TOKEN` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
-| `POST /v1/batch` | bearer `LLM_ASK_TOKEN` | Submit 1-100 `requests` (`id`, `prompt`, optional `system`, `maxTokens`) to the Message Batches API at half price. `provider` is `haiku`, `sonnet` or `opus`. The gateway holds the worst case against the monthly cap while the batch runs, and answers 429 when it would pass the cap. Returns 202 with `batchId`. Off when the hosted lanes are off. |
-| `GET /v1/batch/<id>` | bearer `LLM_ASK_TOKEN` | Status and counts. Once the batch has ended, the texts, and one audit record per request at half price. A batch is read once. After a gateway restart, add `?caller=<name>&provider=<name>`. |
+| `POST /v1/ask` | bearer from `LLM_CALLER_TOKENS` (one per caller), or the legacy `LLM_ASK_TOKEN` | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
+| `POST /v1/chat` | same bearers as `/v1/ask` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
+| `POST /v1/batch` | same bearers as `/v1/ask` | Submit 1-100 `requests` (`id`, `prompt`, optional `system`, `maxTokens`) to the Message Batches API at half price. `provider` is `haiku`, `sonnet` or `opus`. The gateway holds the worst case against the monthly cap while the batch runs, and answers 429 when it would pass the cap. Returns 202 with `batchId`. Off when the hosted lanes are off. |
+| `GET /v1/batch/<id>` | same bearers as `/v1/ask` | Status and counts. Once the batch has ended, the texts, and one audit record per request at half price. A batch is read once. After a gateway restart, add `?caller=<name>&provider=<name>`. |
 | `GET /api/llm/calls?limit=` | Access JWT | Recent audit records, with a count of records examined. |
 | `GET /api/llm/usage` | Access JWT | This month's calls, tokens and cost per model, the cap and queue depth. |
 
@@ -40,6 +40,7 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
 | `LLM_OLLAMA_LANES` | unset | Round robin across Ollama servers: `name=url` or `name=url\|model`, comma-separated. A call goes to the next idle lane. A lane that refuses a connection is skipped for 30 s. Each lane runs one call at a time. A malformed value is ignored and `LLM_OLLAMA_URL` runs alone. Each record names its `lane`. A `POST /v1/ask` body may add `lane` (run there only, no failover) and `numCtx` (2048-32768, Ollama only) for benchmarks. |
+| `LLM_CALLER_TOKENS` | unset | One bearer per caller: `reflex=<token>,pulse=<token>`, each token at least 24 characters. The token fixes the audit `caller`: a body `caller` is optional, and one that names another caller is a 403. A malformed entry, a duplicate or a shared token stops startup with exit 2. The legacy `LLM_ASK_TOKEN` still works, trusts the body `caller`, and is retired by unsetting it once every caller has its own token. |
 | `LLM_BIND` | `127.0.0.1` | The listen address. The default keeps the service on the host. |
 | `LLM_ANTHROPIC_ENABLED` | off | Turns on the hosted lanes (`haiku`, `sonnet`, `opus`). With it on, the gateway reads the key from Vault. With it off, no hosted lane exists, and an `ANTHROPIC_API_KEY` in the environment is ignored. |
 | `LLM_VAULT_ADDR`, `LLM_VAULT_CACERT` | none | Vault's address and the PEM file of the CA that signed its certificate. |
