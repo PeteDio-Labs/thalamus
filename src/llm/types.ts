@@ -1,5 +1,5 @@
 /** Shared shapes for the model queue and the call tracker (PET llm-gateway). */
-export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus';
+export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus' | 'codex';
 
 /** The hosted lanes. They share one monthly cap, because they draw on one credit balance. */
 export const HOSTED: readonly Provider[] = ['haiku', 'sonnet', 'opus'];
@@ -46,7 +46,7 @@ export interface CallRecord {
   lane?: string;
   /** The id that ties this call to the alert or request that caused it (PET-1081). */
   traceId?: string;
-  /** Every Ollama lane the call tried, in order. More than one means a failover. */
+  /** Every Ollama or Cortex lane the call tried, in order. More than one means a failover. */
   hops?: string[];
   promptHash: string;
   responseHash: string;
@@ -69,9 +69,11 @@ export interface ProviderReply {
   /** Ollama's reply message, with any tool_calls, for a chat request. */
   message?: Record<string, unknown>;
   doneReason?: string;
-  /** The Ollama lane that answered, when the pool has more than one. */
+  /** The Ollama or Cortex lane that answered. */
   lane?: string;
   hops?: string[];
+  /** The model that answered, when Cortex is on. */
+  model?: string;
   tokensIn: number;
   tokensOut: number;
   /** Anthropic prompt-cache tokens. `tokensIn` excludes them. Absent means none. */

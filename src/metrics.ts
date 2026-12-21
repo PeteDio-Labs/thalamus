@@ -5,6 +5,7 @@
 import type { Gateway, LinkStatus, OllamaPool, Tracker } from "./llm";
 import type { CallRecord } from "./llm";
 import { HOSTED } from "./llm";
+import type { Cortex } from "./cortex/cortex";
 
 const BUCKETS = [0.5, 1, 2, 5, 10, 20, 40, 60, 120];
 
@@ -23,6 +24,8 @@ export interface MetricsSources {
   gateway: Gateway;
   capUsd: number;
   pool?: OllamaPool | null;
+  /** The Cortex GPU pool. When set, it replaces `pool` for lane state and adds mode and lease gauges. */
+  cortex?: Cortex;
   links?: () => LinkStatus | null;
   /** Ollama's URL when no pool runs, so the one lane still reports up or down. */
   ollamaUrl?: string;
@@ -39,6 +42,7 @@ export class Metrics {
   private queue = new Map<string, Hist>();
   private failovers = 0;
   private lastCallAt = new Map<string, number>();
+  private codingSince = 0;
 
   constructor(private s: MetricsSources) {
     s.tracker.subscribe((r) => this.observe(r));
@@ -85,6 +89,11 @@ export class Metrics {
         return false;
       }
     };
+    const cortex = this.s.cortex;
+    if (cortex) {
+      // Cortex probes every lane itself, so read its health and do not probe a second time.
+      return cortex.lanes.map((l) => ({ lane: l.id, model: l.models.short ?? "", up: cortex.health.get(l.id)?.up ?? false, marked: false, inflight: 0 }));
+    }
     const pool = this.s.pool;
     if (pool) {
       const health = pool.health();
@@ -101,6 +110,10 @@ export class Metrics {
   /** Prometheus text exposition (format 0.0.4). */
   async render(): Promise<string> {
     const out: string[] = [];
+    // Each scrape notes when coding mode began, so "stuck for an hour" is a query on the scrape series.
+    const nowMode = this.s.cortex?.mode();
+    if (nowMode === "coding") this.codingSince ||= Math.floor(Date.now() / 1000);
+    else this.codingSince = 0;
     const head = (name: string, type: string, help: string) => out.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`);
     const lanes = await this.laneUp();
 
@@ -162,6 +175,20 @@ export class Metrics {
     head("thalamus_anthropic_enabled", "gauge", "1 when the hosted lanes are switched on.");
     if (links) out.push(`thalamus_anthropic_enabled ${links.anthropic.enabled ? 1 : 0}`);
 
+    const cortex = this.s.cortex;
+    if (cortex) {
+      const st = cortex.status();
+      head("thalamus_coding_mode", "gauge", "1 while the GPU pool is in coding mode (a coder lease is open or forced).");
+      out.push(`thalamus_coding_mode ${st.mode === "coding" ? 1 : 0}`);
+      head("thalamus_coding_forced", "gauge", "1 while a person forced the mode, so the lease does not decide it.");
+      out.push(`thalamus_coding_forced ${st.override ? 1 : 0}`);
+      head("thalamus_coder_inflight", "gauge", "Coder requests running now.");
+      out.push(`thalamus_coder_inflight ${st.coderInflight}`);
+      head("thalamus_coding_lease_ends_timestamp_seconds", "gauge", "Unix time the coding lease ends. 0 when no lease is open.");
+      out.push(`thalamus_coding_lease_ends_timestamp_seconds ${st.leaseEndsAt ? Math.floor(Date.parse(st.leaseEndsAt) / 1000) : 0}`);
+      head("thalamus_coding_mode_since_timestamp_seconds", "gauge", "Unix time the gateway last entered coding mode, 0 while normal.");
+      out.push(`thalamus_coding_mode_since_timestamp_seconds ${this.codingSince}`);
+    }
     const extra = this.s.extra?.();
     if (extra) out.push(extra.trimEnd());
     return `${out.join("\n")}\n`;

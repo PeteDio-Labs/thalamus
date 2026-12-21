@@ -94,3 +94,26 @@ describe("trace id safety", () => {
     expect(r.record.traceId).toBeUndefined();
   });
 });
+
+describe("cortex metrics", () => {
+  test("reports each lane's health and the coding mode and lease", async () => {
+    const { Cortex } = await import("./cortex/cortex");
+    const cortex = new Cortex([
+      { id: "laptop", url: "http://l:1", role: "boost", models: { short: "m14" } },
+      { id: "3060ti", url: "http://g:1", role: "floor", models: { short: "m8" } },
+    ]);
+    cortex.health.set("laptop", { up: false, at: 1 });
+    const { gateway, tracker } = setup();
+    const m = new Metrics({ tracker, gateway, capUsd: 10, cortex });
+    const idle = await m.render();
+    expect(idle).toContain('thalamus_lane_up{lane="laptop",model="m14"} 0');
+    expect(idle).toContain('thalamus_lane_up{lane="3060ti",model="m8"} 1');
+    expect(idle).toContain("thalamus_coding_mode 0");
+    const end = cortex.begin();
+    const busy = await m.render();
+    expect(busy).toContain("thalamus_coding_mode 1");
+    expect(busy).toContain("thalamus_coder_inflight 1");
+    expect(busy).not.toContain("thalamus_coding_mode_since_timestamp_seconds 0");
+    end();
+  });
+});
