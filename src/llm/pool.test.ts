@@ -72,7 +72,7 @@ describe('OllamaPool', () => {
     const sig = new AbortController().signal;
     expect((await p.call({ ...req, lane: 'c' }, sig)).lane).toBe('c');
     expect((await p.call({ ...req, lane: 'c' }, sig)).lane).toBe('c');
-    await expect(p.call({ ...req, lane: 'b' }, sig)).rejects.toThrow('refused');
+    await expect(p.call({ ...req, lane: 'b' }, sig)).rejects.toThrow('lane b refused');
     expect(hits.filter((h) => h === 'a:1')).toHaveLength(0);
     await expect(p.call({ ...req, lane: 'zz' }, sig)).rejects.toThrow('no ollama lane named zz');
   });

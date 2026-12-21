@@ -49,7 +49,7 @@ export interface PoolOptions {
  * down. If every healthy lane is busy it still takes the next one in turn and waits there. A lane that
  * refuses the connection is marked down for `downMs` and the call moves to the next lane. A timeout,
  * a reset or an HTTP error does not move on, because the request may have run.
- * A request that names a `lane` runs on that lane only and never moves on. A lane carries its own model, so a small card can run a smaller model than the default.
+ * A request that names a `lane` runs on that lane only and never moves on. Pinned calls to one lane may overlap, on purpose, so a benchmark can measure parallel throughput. A lane carries its own model, so a small card can run a smaller model than the default.
  */
 export class OllamaPool {
   private next = 0;
@@ -72,7 +72,7 @@ export class OllamaPool {
   private order(pinned?: string): Lane[] {
     if (pinned) {
       const lane = this.lanes.find((l) => l.name === pinned);
-      if (!lane) throw new Error(`no ollama lane named ${pinned.slice(0, 20)}`);
+      if (!lane) throw new Error(`no ollama lane named ${pinned.slice(0, 40)}`);
       return [lane];
     }
     const n = this.lanes.length;
@@ -100,6 +100,7 @@ export class OllamaPool {
         this.busy.set(lane.name, (this.busy.get(lane.name) ?? 1) - 1);
       }
     }
-    throw new Error(`every ollama lane refused the connection: ${(last as Error | undefined)?.message?.slice(0, 120) ?? 'none'}`);
+    const reason = (last as Error | undefined)?.message?.slice(0, 120) ?? 'none';
+    throw new Error(req.lane ? `ollama lane ${req.lane.slice(0, 40)} refused the connection: ${reason}` : `every ollama lane refused the connection: ${reason}`);
   };
 }

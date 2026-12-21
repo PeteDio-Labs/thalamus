@@ -94,7 +94,7 @@ export class Gateway {
     if ((req.lane || req.numCtx) && req.provider !== 'ollama') return finish('error', { error: 'lane and numCtx apply to ollama only' });
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
     if (!setup) return finish('error', { error: `provider ${req.provider} is not configured` });
-    if (req.lane && !setup.lanes?.includes(req.lane)) return finish('error', { error: `no ollama lane named ${req.lane.slice(0, 20)}` });
+    if (req.lane && !setup.lanes?.includes(req.lane)) return finish('error', { error: `no ollama lane named ${req.lane.slice(0, 40)}` });
     const overCap = () => HOSTED.includes(req.provider) && this.o.tracker.monthSpend(HOSTED, now()) >= this.o.hostedMonthlyCapUsd;
     const capError = { error: `hosted spend reached the $${this.o.hostedMonthlyCapUsd} monthly cap` };
     if (overCap()) return finish('budget_blocked', capError);

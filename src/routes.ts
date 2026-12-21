@@ -40,7 +40,7 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   const num = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
   if (!num(b.priority, 0, 9)) return Response.json({ error: "priority must be 0-9" }, { status: 400 });
   if (!num(b.maxTokens, 1, 2048)) return Response.json({ error: "maxTokens must be 1-2048" }, { status: 400 });
-  if (b.lane !== undefined && (typeof b.lane !== "string" || !/^[a-z0-9]{1,20}$/.test(b.lane))) return Response.json({ error: "lane must match [a-z0-9], 1-20 chars" }, { status: 400 });
+  if (b.lane !== undefined && (typeof b.lane !== "string" || !/^[\w.-]{1,40}$/.test(b.lane))) return Response.json({ error: "lane must match [A-Za-z0-9_.-], 1-40 chars" }, { status: 400 });
   if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
   const r = await llm.gateway.ask({
     caller: b.caller,
