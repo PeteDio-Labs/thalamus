@@ -67,24 +67,36 @@ describe('shim', () => {
     expect((await app(req({ prompt: 'x', size: '4096x4096' }))).status).toBe(400);
   });
   test('a second request while one runs is 429', async () => {
-    const { app } = mk(20);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const c = fake(1);
+    const f = (async (u: string, i?: RequestInit) => (new URL(u).pathname.startsWith('/history') ? (await gate, c.f(u, i)) : c.f(u, i))) as unknown as typeof fetch;
+    const app = createShim({ comfyUrl: 'http://c:8188', workflow: sdxlWorkflow('m'), token: TOK, pollMs: 1, fetchImpl: f });
     const first = app(req({ prompt: 'a' }));
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 20));
     expect((await app(req({ prompt: 'b' }))).status).toBe(429);
+    release();
     expect((await first).status).toBe(200);
     expect((await app(req({ prompt: 'c' }))).status).toBe(200);
   });
   test('no image before the deadline is 504 and frees the lane', async () => {
-    const { app } = mk(10_000, { timeoutMs: 30 });
+    const c = fake(10_000);
+    const app = createShim({ comfyUrl: 'http://c:8188', workflow: sdxlWorkflow('m'), token: TOK, pollMs: 1, timeoutMs: 30, fetchImpl: c.f });
     expect((await app(req({ prompt: 'a' }))).status).toBe(504);
-    const again = mk(1);
-    expect((await again.app(req({ prompt: 'a' }))).status).toBe(200);
+    // The timed-out job is interrupted and dropped from the queue, so it does not hold the GPU.
+    expect(c.log).toContain('POST /interrupt');
+    expect(c.log).toContain('POST /queue');
+    // The same shim takes the next request, so the busy flag cleared.
+    expect((await app(req({ prompt: 'a' }))).status).toBe(504);
   });
   test('a reply that is not a PNG is a 502', async () => {
     const c = fake(1);
     const f = (async (u: string, i?: RequestInit) => (new URL(u).pathname === '/view' ? new Response('<html>') : c.f(u, i))) as unknown as typeof fetch;
     const app = createShim({ comfyUrl: 'http://c:8188', workflow: sdxlWorkflow('m'), token: TOK, pollMs: 1, fetchImpl: f });
     expect((await app(req({ prompt: 'a' }))).status).toBe(502);
+  });
+  test('a body over 20 KB is 413', async () => {
+    expect((await mk().app(req({ prompt: 'x'.repeat(21_000) }))).status).toBe(413);
   });
   test('a ComfyUI that refuses the workflow is a 502, and health reports it', async () => {
     const f = (async (u: string) => (new URL(u).pathname === '/prompt' ? new Response('bad', { status: 400 }) : new Response('down', { status: 500 }))) as unknown as typeof fetch;

@@ -47,13 +47,15 @@ export interface ShimOptions {
   token: string;
   /** The model name reported to callers. */
   model?: string;
-  /** Total time for one image. */
+  /** Total time for one image. Keep it under Bun's 255 s idle limit so the 504 reaches the caller. */
   timeoutMs?: number;
   pollMs?: number;
   fetchImpl?: typeof fetch;
 }
 
 const SIZES = new Set(['512x512', '768x768', '1024x1024']);
+const MAX_PNG = 40_000_000;
+const MAX_BODY = 20_000;
 const err = (status: number, message: string) => Response.json({ error: { message, type: status >= 500 ? 'server_error' : 'invalid_request_error' } }, { status });
 
 function bearerOk(req: Request, expected: string): boolean {
@@ -67,6 +69,12 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
   const f = o.fetchImpl ?? fetch;
   const base = o.comfyUrl.replace(/\/$/, '');
   let busy = false;
+  /** Best effort: interrupt the running graph and drop it from the queue. A failure here changes nothing for the caller. */
+  const stop = async (id: string): Promise<void> => {
+    const opts = { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000), headers: { 'content-type': 'application/json' } } as const;
+    await f(`${base}/interrupt`, opts).catch(() => {});
+    await f(`${base}/queue`, { ...opts, body: JSON.stringify({ delete: [id] }) }).catch(() => {});
+  };
   return async (req) => {
     const { pathname } = new URL(req.url);
     if (pathname === '/health') {
@@ -81,7 +89,9 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     if (!bearerOk(req, o.token)) return err(401, 'unauthorized');
     let b: Record<string, unknown>;
     try {
-      b = (await req.json()) as Record<string, unknown>;
+      const raw = await req.text();
+      if (raw.length > MAX_BODY) return err(413, 'body over 20 KB');
+      b = JSON.parse(raw) as Record<string, unknown>;
     } catch {
       return err(400, 'body must be JSON');
     }
@@ -90,19 +100,23 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     if (!SIZES.has(size)) return err(400, 'size must be 512x512, 768x768 or 1024x1024');
     if (busy) return err(429, 'the GPU is running another image');
     busy = true;
-    const deadline = AbortSignal.timeout(o.timeoutMs ?? 280_000);
+    let promptId: string | undefined;
+    const deadline = AbortSignal.timeout(o.timeoutMs ?? 240_000);
     try {
       const [w, h] = size.split('x').map(Number) as [number, number];
       const graph = fill(o.workflow, { prompt: b.prompt, width: w, height: h, seed: Math.floor(Math.random() * 2 ** 32) });
       const q = await f(`${base}/prompt`, { method: 'POST', redirect: 'error', signal: deadline, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph }) });
-      if (!q.ok) return err(502, `ComfyUI refused the workflow (${q.status})`);
-      const promptId = ((await q.json()) as { prompt_id?: string }).prompt_id;
+      if (!q.ok) return err(502, 'ComfyUI refused the workflow');
+      promptId = ((await q.json()) as { prompt_id?: string }).prompt_id;
       if (!promptId || !/^[\w-]{8,64}$/.test(promptId)) return err(502, 'ComfyUI sent no prompt id');
       for (;;) {
         await new Promise((r) => setTimeout(r, o.pollMs ?? 1000));
-        if (deadline.aborted) return err(504, 'no image before the deadline');
+        if (deadline.aborted) {
+          await stop(promptId);
+          return err(504, 'no image before the deadline');
+        }
         const h2 = await f(`${base}/history/${promptId}`, { signal: deadline, redirect: 'error' });
-        if (!h2.ok) return err(502, `ComfyUI history answered ${h2.status}`);
+        if (!h2.ok) return err(502, 'ComfyUI history failed');
         const entry = ((await h2.json()) as Record<string, { status?: { status_str?: string }; outputs?: Record<string, { images?: Array<{ filename: string; subfolder: string; type: string }> }> }>)[promptId];
         if (!entry) continue;
         if (entry.status?.status_str === 'error') return err(502, 'ComfyUI failed the workflow');
@@ -112,13 +126,18 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
           continue;
         }
         const v = await f(`${base}/view?${new URLSearchParams({ filename: img.filename, subfolder: img.subfolder, type: img.type })}`, { signal: deadline, redirect: 'error' });
-        if (!v.ok) return err(502, `ComfyUI view answered ${v.status}`);
+        if (!v.ok) return err(502, 'ComfyUI could not return the image');
+        if (Number(v.headers.get('content-length') ?? 0) > MAX_PNG) return err(502, 'the image is too large');
         const png = new Uint8Array(await v.arrayBuffer());
+        if (png.length > MAX_PNG) return err(502, 'the image is too large');
         if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50) return err(502, 'ComfyUI did not return a PNG');
         return Response.json({ created: Math.floor(Date.now() / 1000), model: o.model ?? 'comfyui', data: [{ b64_json: Buffer.from(png).toString('base64') }] });
       }
     } catch (e) {
-      return err(deadline.aborted ? 504 : 502, deadline.aborted ? 'no image before the deadline' : `ComfyUI did not answer: ${(e as Error).message.slice(0, 120)}`);
+      // Free the GPU: without this a timed-out job keeps running and the next request queues behind it.
+      if (promptId) await stop(promptId);
+      console.error(`comfyui shim: ${(e as Error).message.slice(0, 160)}`);
+      return err(deadline.aborted ? 504 : 502, deadline.aborted ? 'no image before the deadline' : 'ComfyUI did not answer');
     } finally {
       busy = false;
     }
