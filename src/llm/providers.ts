@@ -14,7 +14,7 @@ export function ollamaProvider(baseUrl: string, model: string, fetchImpl: typeof
         think: false,
         ...(c?.format ? { format: c.format } : {}),
         ...(c?.tools?.length ? { tools: c.tools } : {}),
-        options: { num_predict: req.maxTokens ?? 512, ...(c ? { temperature: 0, ...(c.numCtx ? { num_ctx: c.numCtx } : {}) } : {}) },
+        options: { num_predict: req.maxTokens ?? 512, ...(c ? { temperature: 0, ...(c.numCtx ? { num_ctx: c.numCtx } : {}) } : req.numCtx ? { num_ctx: req.numCtx } : {}) },
         messages: c ? c.messages : [...(req.system ? [{ role: 'system', content: req.system }] : []), { role: 'user', content: req.prompt }],
       }),
     });

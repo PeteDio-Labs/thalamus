@@ -15,6 +15,10 @@ export interface LlmRequest {
   /** Lower runs first. Alerts use 0, background jobs use 5. */
   priority?: number;
   maxTokens?: number;
+  /** Ollama only: run on this lane (see LLM_OLLAMA_LANES) and on no other, with no failover. For benchmarks. */
+  lane?: string;
+  /** Ollama only: the context window for a plain prompt. A chat request sets it in `chat.numCtx`. */
+  numCtx?: number;
   /** A chat-shaped request (Ollama only): messages, tools and a JSON format. When set, `prompt` is ignored. */
   chat?: ChatInput;
 }

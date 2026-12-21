@@ -26,6 +26,15 @@ describe('ollamaProvider chat', () => {
     expect(sent.messages).toHaveLength(2);
     expect(r.message).toBeUndefined();
   });
+  test('a plain prompt sends num_ctx when the request sets numCtx', async () => {
+    let sent: { options?: Record<string, unknown> } = {};
+    const f = (async (_u: unknown, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return Response.json({ message: { content: 'ok' } });
+    }) as unknown as typeof fetch;
+    await ollamaProvider('http://o', 'm', f)({ caller: 'c', provider: 'ollama', prompt: 'p', numCtx: 8192 }, new AbortController().signal);
+    expect(sent.options).toMatchObject({ num_ctx: 8192 });
+  });
   test('a chat reply with no message is an error, not an empty success', async () => {
     const f = (async () => Response.json({ done: true })) as unknown as typeof fetch;
     await expect(
