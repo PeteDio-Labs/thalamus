@@ -15,9 +15,12 @@ export interface Doors {
 /** Thrown when the door settings are malformed. The caller turns it into a startup refusal. */
 export class DoorConfigError extends Error {}
 
-const num = (v: string | undefined, d: number): number => {
+/** A blank setting uses the default. A set but invalid one stops startup. */
+const num = (v: string | undefined, d: number, name = 'a timeout'): number => {
+  if (v === undefined || v.trim() === '') return d;
   const n = Number(v);
-  return v !== undefined && v !== '' && Number.isFinite(n) && n > 0 ? n : d;
+  if (!Number.isFinite(n) || n <= 0) throw new DoorConfigError(`${name} must be a positive number`);
+  return n;
 };
 
 /**
@@ -35,7 +38,9 @@ export function loadDoors(env: NodeJS.ProcessEnv = process.env, fetchImpl?: type
   const doors: Doors = { tokens };
   const lanes = parseDoorLanes(env.LLM_EMBED_LANES);
   if (lanes === null) throw new DoorConfigError('LLM_EMBED_LANES is malformed (use name=url or name=url|model, names unique)');
-  if (lanes.length) doors.embeddings = new EmbeddingsDoor({ lanes, model: env.LLM_EMBED_MODEL || 'qwen3-embedding:0.6b', timeoutMs: num(env.LLM_EMBED_TIMEOUT_MS, 30_000), fetchImpl });
+  const models = new Set(lanes.map((l) => l.model ?? (env.LLM_EMBED_MODEL || 'qwen3-embedding:0.6b')));
+  if (models.size > 1) throw new DoorConfigError('LLM_EMBED_LANES names more than one model: every lane must serve the same one, or an index mixes vector spaces');
+  if (lanes.length) doors.embeddings = new EmbeddingsDoor({ lanes, model: env.LLM_EMBED_MODEL || 'qwen3-embedding:0.6b', timeoutMs: num(env.LLM_EMBED_TIMEOUT_MS, 30_000, 'LLM_EMBED_TIMEOUT_MS'), fetchImpl });
   const url = (name: string): string | undefined => {
     const v = env[name]?.trim();
     if (!v) return undefined;
@@ -43,9 +48,9 @@ export function loadDoors(env: NodeJS.ProcessEnv = process.env, fetchImpl?: type
     return v;
   };
   const imageUrl = url('LLM_IMAGE_URL');
-  if (imageUrl) doors.images = new Upstream({ url: imageUrl, model: env.LLM_IMAGE_MODEL || 'image', timeoutMs: num(env.LLM_IMAGE_TIMEOUT_MS, 300_000), maxInflight: 1, fetchImpl });
+  if (imageUrl) doors.images = new Upstream({ url: imageUrl, model: env.LLM_IMAGE_MODEL || 'image', timeoutMs: num(env.LLM_IMAGE_TIMEOUT_MS, 300_000, 'LLM_IMAGE_TIMEOUT_MS'), maxInflight: 1, fetchImpl });
   const whisperUrl = url('LLM_WHISPER_URL');
-  if (whisperUrl) doors.whisper = new Upstream({ url: whisperUrl, model: env.LLM_WHISPER_MODEL || 'whisper-1', timeoutMs: num(env.LLM_WHISPER_TIMEOUT_MS, 120_000), maxInflight: 2, fetchImpl });
+  if (whisperUrl) doors.whisper = new Upstream({ url: whisperUrl, model: env.LLM_WHISPER_MODEL || 'whisper-1', timeoutMs: num(env.LLM_WHISPER_TIMEOUT_MS, 120_000, 'LLM_WHISPER_TIMEOUT_MS'), maxInflight: 2, fetchImpl });
   if (!tokens.size && (doors.embeddings || doors.images || doors.whisper)) throw new DoorConfigError('a door is configured but LLM_DOOR_TOKENS is empty');
   return doors;
 }

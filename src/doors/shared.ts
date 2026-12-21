@@ -16,7 +16,7 @@ export function parseDoorTokens(raw: string | undefined): { tokens: Map<string, 
     const i = part.indexOf('=');
     const name = part.slice(0, i);
     const tok = part.slice(i + 1);
-    if (i < 1 || !CALLER.test(name) || tok.length < 24 || [...tokens.values()].includes(name)) skipped++;
+    if (i < 1 || !CALLER.test(name) || tok.length < 24 || tokens.has(tok) || [...tokens.values()].includes(name)) skipped++;
     else tokens.set(tok, name);
   }
   return { tokens, skipped };
@@ -74,4 +74,29 @@ export function parseDoorLanes(raw: string | undefined): DoorLane[] | null {
     lanes.push({ name: m[1]!, url: m[2]!.replace(/\/$/, ''), ...(m[3] ? { model: m[3] } : {}) });
   }
   return new Set(lanes.map((l) => l.name)).size === lanes.length ? lanes : null;
+}
+
+/** Reads a request body up to `max` bytes. Returns null once the body passes the cap, so an oversized upload is never held whole. */
+export async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  const reader = req.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) {
+    out.set(c, o);
+    o += c.length;
+  }
+  return out;
 }

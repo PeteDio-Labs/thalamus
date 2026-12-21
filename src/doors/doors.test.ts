@@ -16,6 +16,7 @@ const reply = (o: unknown, status = 200) => async () => new Response(json(o), { 
 describe('config', () => {
   test('tokens parse, and a short or repeated entry is counted', () => {
     expect(parseDoorTokens(`a=${TOK},b=short,a=${'b'.repeat(24)}`).skipped).toBe(2);
+    expect(parseDoorTokens(`a=${TOK},b=${TOK}`).skipped).toBe(1);
     expect(parseDoorTokens(`a=${TOK}`).tokens.get(TOK)).toBe('a');
   });
   test('lane lists refuse a malformed or duplicate entry', () => {
@@ -28,6 +29,8 @@ describe('config', () => {
     expect(() => loadDoors({ LLM_EMBED_LANES: 'a=http://h:1' } as NodeJS.ProcessEnv)).toThrow(DoorConfigError);
     expect(() => loadDoors(env({ LLM_EMBED_LANES: 'bad' }))).toThrow(DoorConfigError);
     expect(() => loadDoors(env({ LLM_IMAGE_URL: 'ftp://x' }))).toThrow(DoorConfigError);
+    expect(() => loadDoors(env({ LLM_EMBED_LANES: 'a=http://h:1|m1,b=http://i:2|m2' }))).toThrow(DoorConfigError);
+    expect(() => loadDoors(env({ LLM_EMBED_LANES: 'a=http://h:1', LLM_EMBED_TIMEOUT_MS: 'soon' }))).toThrow(DoorConfigError);
   });
   test('no setting means no door', async () => {
     const { tracker } = mk();
@@ -87,8 +90,21 @@ describe('embeddings', () => {
     const r = await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker);
     expect(r!.status).toBe(200);
     expect(calls).toEqual(['http://h:1/api/embed', 'http://i:2/api/embed']);
-    const bad = loadDoors(env(lanes), reply({}, 500) as unknown as typeof fetch);
+    let hits = 0;
+    const bad = loadDoors(env(lanes), (async () => (hits++, new Response('{}', { status: 500 }))) as unknown as typeof fetch);
     expect((await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', bad, tracker))!.status).toBe(502);
+    expect(hits).toBe(1);
+    hits = 0;
+    const reset = loadDoors(env(lanes), (async () => (hits++, Promise.reject(Object.assign(new Error('reset'), { code: 'ECONNRESET' })))) as unknown as typeof fetch);
+    expect((await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', reset, tracker))!.status).toBe(502);
+    expect(hits).toBe(1);
+  });
+  test('base64 encoding returns float32 bytes', async () => {
+    const { tracker } = mk();
+    const doors = loadDoors(env(lanes), reply({ embeddings: [[1, 2]] }) as unknown as typeof fetch);
+    const r = await handleDoor(post('/v1/embeddings', json({ input: 'x', encoding_format: 'base64' })), '/v1/embeddings', doors, tracker);
+    const j = (await r!.json()) as { data: Array<{ embedding: string }> };
+    expect([...new Float32Array(Buffer.from(j.data[0]!.embedding, 'base64').buffer.slice(0, 8))]).toEqual([1, 2]);
   });
   test('a wrong vector count is a 502, and bad input is a 400', async () => {
     const { tracker } = mk();
@@ -117,7 +133,7 @@ describe('images', () => {
     let sent: { url: string; body: Record<string, unknown> } | undefined;
     const doors = loadDoors(env(cfg), (async (url: string, init: RequestInit) => {
       sent = { url, body: JSON.parse(init.body as string) };
-      return new Response(json({ data: [{ b64_json: 'AAAA' }] }));
+      return new Response(json({ data: [{ b64_json: 'AAAA' }] }), { headers: { 'content-type': 'application/json' } });
     }) as unknown as typeof fetch);
     const r = await handleDoor(post('/v1/images/generations', json({ prompt: 'a red fox', model: 'dall-e-3', size: '512x512' })), '/v1/images/generations', doors, tracker);
     expect(r!.status).toBe(200);
@@ -136,7 +152,7 @@ describe('images', () => {
     const { tracker } = mk();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const doors = loadDoors(env(cfg), (async () => (await gate, new Response(json({ data: [] })))) as unknown as typeof fetch);
+    const doors = loadDoors(env(cfg), (async () => (await gate, new Response(json({ data: [{ b64_json: 'AA' }] })))) as unknown as typeof fetch);
     const first = handleDoor(post('/v1/images/generations', json({ prompt: 'x' })), '/v1/images/generations', doors, tracker);
     const second = await handleDoor(post('/v1/images/generations', json({ prompt: 'y' })), '/v1/images/generations', doors, tracker);
     expect(second!.status).toBe(429);
@@ -144,6 +160,27 @@ describe('images', () => {
     expect((await first)!.status).toBe(200);
     // The slot frees, so a later request runs.
     expect((await handleDoor(post('/v1/images/generations', json({ prompt: 'z' })), '/v1/images/generations', doors, tracker))!.status).toBe(200);
+  });
+  test('an HTML 200 or an empty image from the lane is a 502, not ok', async () => {
+    const { tracker, lines } = mk();
+    for (const res of [() => new Response('<html>oops</html>', { headers: { 'content-type': 'text/html' } }), () => new Response(json({ data: [] }))]) {
+      const doors = loadDoors(env(cfg), (async () => res()) as unknown as typeof fetch);
+      expect((await handleDoor(post('/v1/images/generations', json({ prompt: 'x' })), '/v1/images/generations', doors, tracker))!.status).toBe(502);
+    }
+    expect(lines.every((l) => JSON.parse(l).result === 'error')).toBe(true);
+  });
+  test('a redirect from the lane is refused, not followed', async () => {
+    const { tracker } = mk();
+    let opts: RequestInit | undefined;
+    const doors = loadDoors(env(cfg), (async (_u: string, init: RequestInit) => ((opts = init), new Response(json({ data: [{ b64_json: 'AA' }] })))) as unknown as typeof fetch);
+    await handleDoor(post('/v1/images/generations', json({ prompt: 'x' })), '/v1/images/generations', doors, tracker);
+    expect(opts!.redirect).toBe('error');
+  });
+  test('a refused request is audited too', async () => {
+    const { tracker, lines } = mk();
+    const doors = loadDoors(env(cfg), reply({}) as unknown as typeof fetch);
+    await handleDoor(post('/v1/images/generations', json({ prompt: '' })), '/v1/images/generations', doors, tracker);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ result: 'error', caller: 'rec' });
   });
   test('a lane that errors is a 502 and the slot frees', async () => {
     const { tracker } = mk();
@@ -189,6 +226,28 @@ describe('whisper', () => {
     expect((await run(form({ file: audio(), response_format: 'srt' })))!.status).toBe(400);
     expect((await run(form({ file: audio(), language: 'english' })))!.status).toBe(400);
     expect((await run('{}', { ...a, 'content-type': 'application/json' }))!.status).toBe(400);
+  });
+  test('a chunked upload past the cap is cut off at 413 without a content-length', async () => {
+    const { tracker } = mk();
+    const doors = loadDoors(env(cfg), reply({}) as unknown as typeof fetch);
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({ pull(c) { if (sent++ < 40) c.enqueue(chunk); else c.close(); } });
+    const req = new Request('http://x/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${TOK}`, 'content-type': 'multipart/form-data; boundary=zz' }, body, duplex: 'half' } as RequestInit);
+    expect((await handleDoor(req, '/v1/audio/transcriptions', doors, tracker))!.status).toBe(413);
+    expect(sent).toBeLessThan(40);
+  });
+  test('a full Whisper lane answers 429 before reading the upload', async () => {
+    const { tracker } = mk();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const doors = loadDoors(env(cfg), (async () => (await gate, new Response(json({ text: '' })))) as unknown as typeof fetch);
+    const mkreq = () => post('/v1/audio/transcriptions', form({ file: audio() }), { authorization: `Bearer ${TOK}` });
+    const a = handleDoor(mkreq(), '/v1/audio/transcriptions', doors, tracker);
+    const b = handleDoor(mkreq(), '/v1/audio/transcriptions', doors, tracker);
+    expect((await handleDoor(mkreq(), '/v1/audio/transcriptions', doors, tracker))!.status).toBe(429);
+    release();
+    expect([(await a)!.status, (await b)!.status]).toEqual([200, 200]);
   });
   test('a file over 25 MB is 413', async () => {
     const { tracker } = mk();
