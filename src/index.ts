@@ -12,7 +12,7 @@ try {
     aud: config.accessAud,
     fetchJwks: createJwksFetcher(config.teamDomain),
   });
-  const { gateway, tracker, links, capUsd, start } = await getLlm();
+  const { gateway, tracker, links, batcher, capUsd, start } = await getLlm();
   // Read this month's hosted spend back from Loki before serving, so a restart does not reset the cap.
   const restored = await tracker.restoreSpend();
   console.log(`spend restore: ${restored.ok ? `read ${restored.examined} records, restored $${restored.restoredUsd.toFixed(4)}` : `failed (${restored.error}); the cap may undercount this month`}`);
@@ -23,6 +23,7 @@ try {
     tracker,
     askToken: process.env.LLM_ASK_TOKEN ?? "",
     callers,
+    batcher,
     capUsd,
     links: () => links.last,
   };

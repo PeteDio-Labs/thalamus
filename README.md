@@ -31,6 +31,8 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 |---|---|---|
 | `POST /v1/ask` | bearer from `LLM_CALLER_TOKENS` (one per caller), or the legacy `LLM_ASK_TOKEN` | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
 | `POST /v1/chat` | same bearers as `/v1/ask` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
+| `POST /v1/batch` | same bearers as `/v1/ask` | Submit 1-100 `requests` (`id`, `prompt`, optional `system`, `maxTokens`) to the Message Batches API at half price. `provider` is `haiku`, `sonnet` or `opus`. The gateway holds the worst case against the monthly cap while the batch runs, and answers 429 when it would pass the cap. Returns 202 with `batchId`. Off when the hosted lanes are off. |
+| `GET /v1/batch/<id>` | same bearers as `/v1/ask` | Status and counts. Once the batch has ended, the texts, and one audit record per request at half price. A batch is read once. After a gateway restart, add `?caller=<name>&provider=<name>`. |
 | `GET /api/llm/calls?limit=` | Access JWT | Recent audit records, with a count of records examined. |
 | `GET /api/llm/usage` | Access JWT | This month's calls, tokens and cost per model, the cap and queue depth. |
 
