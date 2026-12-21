@@ -154,7 +154,8 @@ describe('restoreSpend', () => {
   const now = new Date('2026-12-21T00:00:00Z');
   test('adds this month back from Loki and ignores last month and bad lines', async () => {
     const fetchImpl = (async (u: URL | string) => {
-      expect(String(u)).toContain('/loki/api/v1/query_range');
+      expect(String(u)).toContain("/loki/api/v1/query_range");
+      expect(decodeURIComponent(String(u))).toContain("haiku|sonnet|opus");
       return Response.json({ data: { result: [{ values: [['1', rec('2026-12-03T00:00:00Z', 'sonnet', 1.5)], ['2', rec('2026-11-30T00:00:00Z', 'sonnet', 9)], ['3', 'junk'], ['4', rec('2026-12-04T00:00:00Z', 'haiku', 0.25)]] }] } });
     }) as unknown as typeof fetch;
     const t = new Tracker({ lokiUrl: 'http://loki/loki/api/v1/push', line: () => {}, fetchImpl });

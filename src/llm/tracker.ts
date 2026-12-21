@@ -80,7 +80,7 @@ export class Tracker {
     const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
     try {
       const q = new URL(url);
-      q.searchParams.set('query', '{job="llm-gateway",event="llm_call"} |= `"costUsd"`');
+      q.searchParams.set('query', '{job="llm-gateway",event="llm_call"} |~ `"provider":"(haiku|sonnet|opus)"`');
       q.searchParams.set('start', String(BigInt(start) * 1_000_000n));
       q.searchParams.set('end', String(BigInt(now.getTime()) * 1_000_000n));
       q.searchParams.set('limit', '5000');
