@@ -59,6 +59,19 @@ Three OpenAI-shaped routes sit beside `/v1/ask`. Each has its own per-caller bea
 
 The image and Whisper lanes need a server that speaks the OpenAI route. Thalamus does not run a model, and ComfyUI does not speak this route, so the image lane needs a small adapter in front of it. The image model is not chosen: it waits on PET-1209's GPU test on Otto.
 
+### The ComfyUI image shim (`src/shims/`)
+
+ComfyUI speaks its own graph API, not `POST /v1/images/generations`, so the image door needs a translator. The shim is a separate process that runs on the host with ComfyUI. It fills a workflow template, queues it, waits for the PNG and returns it as base64. Point `LLM_IMAGE_URL` at the shim.
+
+| Setting | Effect |
+|---|---|
+| `SHIM_TOKEN` | Required, 24 or more characters. The shim exits 2 without it. Thalamus sends it as the upstream bearer. |
+| `COMFY_URL`, `SHIM_BIND`, `SHIM_PORT` | ComfyUI's address (default `http://127.0.0.1:8188`) and where the shim listens (default `127.0.0.1:8189`). |
+| `COMFY_CHECKPOINT` | The SDXL checkpoint file name. The built-in workflow is SDXL text to image. |
+| `COMFY_WORKFLOW_FILE` | An API-format workflow for another model, such as FLUX.1 schnell. It uses `{{prompt}}`, `{{width}}`, `{{height}}` and `{{seed}}`, and the shim refuses a file with no `{{prompt}}`. |
+
+Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports whether ComfyUI answers. One image runs at a time, and a second request gets 429. The deadline is 280 s. The model, the workflow and the checkpoint wait on PET-1209's GPU test on Otto, and nothing here has run against a real ComfyUI.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
