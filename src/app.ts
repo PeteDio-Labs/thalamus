@@ -1,6 +1,7 @@
 import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
 import { handleAsk, handleChat, type Llm } from "./routes";
+import { handleDoor, type Doors } from "./doors";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
 export type Checks = Record<string, () => Promise<boolean>>;
@@ -12,10 +13,12 @@ export interface Deps {
   checks?: Checks;
   /** The model gateway. Without it the llm routes answer 404. */
   llm?: Llm;
+  /** The embeddings, images and Whisper doors (src/doors). Absent doors answer 404. */
+  doors?: Doors;
 }
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
-export function createApp({ verifier, checks = {}, llm }: Deps) {
+export function createApp({ verifier, checks = {}, llm, doors }: Deps) {
   return async function handle(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
 
@@ -44,6 +47,12 @@ export function createApp({ verifier, checks = {}, llm }: Deps) {
     if (llm && pathname === "/v1/ask" && req.method === "POST") return handleAsk(req, llm);
 
     if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
+
+    // The OpenAI-shaped model doors, each with its own per-caller bearer.
+    if (llm && doors) {
+      const r = await handleDoor(req, pathname, doors, llm.tracker);
+      if (r) return r;
+    }
 
     // Everything else needs a verified Cloudflare Access JWT.
     try {
