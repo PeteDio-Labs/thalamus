@@ -10,9 +10,17 @@ export type Checks = Record<string, () => Promise<boolean>>;
 
 const CHECK_TIMEOUT_MS = 3000;
 
+/** The Vault version of a key the service loaded, as a positive integer, or null when the deploy passed none. Never the key. */
+export function keyVersion(raw: string | undefined): number | null {
+  const v = raw?.trim() ?? "";
+  return /^[1-9]\d{0,8}$/.test(v) ? Number(v) : null;
+}
+
 export interface Deps {
   verifier: Verifier;
   checks?: Checks;
+  /** Extra fields for the health body, such as `{ ask_token_version: 3 }`. They are not dependency flags and never turn `ok` false. */
+  info?: Record<string, number | string | null>;
   /** The model gateway. Without it the llm routes answer 404. */
   llm?: Llm;
   /** The embeddings, images and Whisper doors (src/doors). Absent doors answer 404. */
@@ -25,7 +33,7 @@ export interface Deps {
 }
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
-export function createApp({ verifier, checks = {}, llm, doors, fetchImpl, coderIdleMs, coderTotalMs }: Deps) {
+export function createApp({ verifier, checks = {}, info = {}, llm, doors, fetchImpl, coderIdleMs, coderTotalMs }: Deps) {
   return async function handle(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
 
@@ -47,7 +55,7 @@ export function createApp({ verifier, checks = {}, llm, doors, fetchImpl, coderI
         }),
       );
       const ok = Object.values(flags).every(Boolean);
-      return Response.json({ ok, ...flags }, { status: ok ? 200 : 503 });
+      return Response.json({ ...info, ok, ...flags }, { status: ok ? 200 : 503 });
     }
 
     // Service callers (pete-bot, the explainer) cannot present an Access JWT, so /v1/ask has its own bearer.
