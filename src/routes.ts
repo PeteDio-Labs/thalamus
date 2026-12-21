@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
+import { callId, sha } from "./llm/tracker";
+import type { CallRecord } from "./llm/types";
 import type { Cortex, Override } from "./cortex/cortex";
 import type { CoderAuth } from "./cortex/openai";
 
@@ -178,4 +180,54 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
   }
   const r = await llm.batcher.submit(b.caller, b.provider, items);
   return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 202 : r.status });
+}
+
+const RECORD_FIELDS = new Set(["caller", "model", "effort", "seconds", "result", "requestId"]);
+
+/**
+ * POST /v1/record (PET-1214). Records one model call that Thalamus did not run, such as a Codex review on 248,
+ * so the monitoring that reads Thalamus sees it. It writes the call tracker and runs no model. The record
+ * carries no text, no tokens and no cost, and provider `codex` is outside the hosted cap.
+ */
+export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
+  if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const raw = await req.text();
+  if (Buffer.byteLength(raw) > 4_096) return Response.json({ error: "body over 4 KB" }, { status: 413 });
+  let b: Record<string, unknown>;
+  try {
+    b = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "body must be JSON" }, { status: 400 });
+  }
+  if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
+  const unknown = Object.keys(b).filter((k) => !RECORD_FIELDS.has(k));
+  if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
+  if (typeof b.caller !== "string" || !CALLER.test(b.caller)) return Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 });
+  if (typeof b.model !== "string" || !/^[\w.-]{1,60}$/.test(b.model)) return Response.json({ error: "model must match [A-Za-z0-9_.-], 1-60 chars" }, { status: 400 });
+  if (b.effort !== "low" && b.effort !== "medium" && b.effort !== "high") return Response.json({ error: "effort must be low, medium or high" }, { status: 400 });
+  if (typeof b.seconds !== "number" || !Number.isFinite(b.seconds) || b.seconds < 0 || b.seconds > 7200) return Response.json({ error: "seconds must be 0-7200" }, { status: 400 });
+  if (b.result !== "ok" && b.result !== "error" && b.result !== "timeout" && b.result !== "rate_limited") return Response.json({ error: "result must be ok, error, timeout or rate_limited" }, { status: 400 });
+  if (typeof b.requestId !== "string" || !b.requestId || b.requestId.length > 100) return Response.json({ error: "requestId must be a string of 1-100 chars" }, { status: 400 });
+  const r: CallRecord = {
+    // The id carries the provider, so a hosted call that reuses this caller and request id is never dropped as a replay.
+    id: callId(`codex:${b.caller}`, b.requestId),
+    at: new Date().toISOString(),
+    caller: b.caller,
+    provider: "codex",
+    model: `${b.model}:${b.effort}`,
+    promptHash: sha("external"),
+    responseHash: sha("external"),
+    promptChars: 0,
+    responseChars: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    costUsd: 0,
+    queueMs: 0,
+    latencyMs: Math.round(b.seconds * 1000),
+    // A rate-limited run is an error to the tracker; the reason rides in `error`.
+    result: b.result === "rate_limited" ? "error" : b.result,
+    ...(b.result === "rate_limited" ? { error: "rate_limited" } : {}),
+  };
+  const fresh = llm.tracker.record(r);
+  return Response.json({ ok: true, id: r.id, duplicate: !fresh }, { status: fresh ? 201 : 200 });
 }
