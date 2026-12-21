@@ -33,7 +33,13 @@ export class Tracker {
   private spend = new Map<string, number>();
   /** USD held for batches that have not finished. It counts against the hosted cap until the batch is read. */
   private reserved = 0;
+  private listeners: Array<(r: CallRecord) => void> = [];
   constructor(private opts: TrackerOptions = {}) {}
+
+  /** Calls `fn` with every record that runs, replays included, so a counter never misses one. */
+  subscribe(fn: (r: CallRecord) => void): void {
+    this.listeners.push(fn);
+  }
 
   reserve(usd: number): void {
     this.reserved += usd;
@@ -48,6 +54,13 @@ export class Tracker {
     if (r.costUsd > 0) {
       const k = `${r.at.slice(0, 7)}|${r.provider}`;
       this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
+    }
+    for (const fn of this.listeners) {
+      try {
+        fn(r);
+      } catch {
+        // A broken listener must not stop the audit.
+      }
     }
     if (this.seen.has(r.id) && r.result === 'ok') {
       const prior = this.ring.find((x) => x.id === r.id);

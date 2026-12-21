@@ -3,6 +3,7 @@ import { HOSTED } from "./llm/types";
 import { JOB_CLASSES } from "./jobs";
 import { handleAsk, handleBatch, handleChat, handleMode, handleRecord, type Llm } from "./routes";
 import { handleCompletions } from "./cortex/openai";
+import { handleDoor, type Doors } from "./doors";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
 export type Checks = Record<string, () => Promise<boolean>>;
@@ -22,6 +23,8 @@ export interface Deps {
   info?: Record<string, number | string | null>;
   /** The model gateway. Without it the llm routes answer 404. */
   llm?: Llm;
+  /** The embeddings, images and Whisper doors (src/doors). Absent doors answer 404. */
+  doors?: Doors;
   /** Used by the coder route to reach a lane. Tests pass a fake. */
   fetchImpl?: typeof fetch;
   /** Coder route timeouts in ms. Tests shorten them. */
@@ -30,7 +33,7 @@ export interface Deps {
 }
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
-export function createApp({ verifier, checks = {}, info = {}, llm, fetchImpl, coderIdleMs, coderTotalMs }: Deps) {
+export function createApp({ verifier, checks = {}, info = {}, llm, doors, fetchImpl, coderIdleMs, coderTotalMs }: Deps) {
   return async function handle(req: Request): Promise<Response> {
     const { pathname } = new URL(req.url);
 
@@ -61,6 +64,12 @@ export function createApp({ verifier, checks = {}, info = {}, llm, fetchImpl, co
     if (llm && (pathname === "/v1/batch" || pathname.startsWith("/v1/batch/"))) return handleBatch(req, llm, pathname);
 
     if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
+
+    // The OpenAI-shaped model doors, each with its own per-caller bearer.
+    if (llm && doors) {
+      const r = await handleDoor(req, pathname, doors, llm.tracker);
+      if (r) return r;
+    }
 
     // A model call that ran elsewhere (Codex on 248) writes its audit record here. Same bearer as /v1/ask.
     if (llm && pathname === "/v1/record" && req.method === "POST") return handleRecord(req, llm);
