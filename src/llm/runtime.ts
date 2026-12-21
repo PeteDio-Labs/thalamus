@@ -10,6 +10,7 @@ import { Tracker } from './tracker';
 import { anthropicProvider, ollamaProvider, type Effort } from './providers';
 import { KeyHolder, VaultKeySource } from './keys';
 import { LinkMonitor } from './links';
+import { OllamaPool, parseLanes } from './pool';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
@@ -36,11 +37,16 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   const ollamaUrl = env.LLM_OLLAMA_URL || 'http://192.168.50.246:11434';
   const enabled = flag(env.LLM_ANTHROPIC_ENABLED);
   const holder = new KeyHolder(enabled);
+  const ollamaModel = env.LLM_OLLAMA_MODEL || 'qwen3:8b';
+  // LLM_OLLAMA_LANES turns on round robin across several Ollama servers. Unset, the single LLM_OLLAMA_URL lane runs as before.
+  const lanes = parseLanes(env.LLM_OLLAMA_LANES, ollamaModel);
+  const pool = lanes.length ? new OllamaPool(lanes) : null;
   const providers: ConstructorParameters<typeof Gateway>[0]['providers'] = {
     ollama: {
-      model: env.LLM_OLLAMA_MODEL || 'qwen3:8b',
-      call: ollamaProvider(ollamaUrl, env.LLM_OLLAMA_MODEL || 'qwen3:8b'),
-      concurrency: 1,
+      model: ollamaModel,
+      call: pool ? pool.call : ollamaProvider(ollamaUrl, ollamaModel),
+      // One call at a time per lane.
+      concurrency: pool ? lanes.length : 1,
       usdPerMTokIn: 0,
       usdPerMTokOut: 0,
       timeoutMs: num(env.LLM_OLLAMA_TIMEOUT_MS, 60_000),

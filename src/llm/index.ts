@@ -5,3 +5,4 @@ export { PriorityQueue, QueueFullError } from './queue';
 export { ollamaProvider, anthropicProvider } from './providers';
 export { KeyHolder, VaultKeySource, type KeyState } from './keys';
 export { LinkMonitor, type LinkStatus } from './links';
+export { OllamaPool, parseLanes, type Lane } from './pool';
