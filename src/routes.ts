@@ -230,7 +230,7 @@ const RECORD_FIELDS = new Set(["caller", "model", "effort", "seconds", "result",
  * carries no text, no tokens and no cost, and provider `codex` is outside the hosted cap.
  */
 export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
-  if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
   const raw = await req.text();
   if (Buffer.byteLength(raw) > 4_096) return Response.json({ error: "body over 4 KB" }, { status: 413 });
   let b: Record<string, unknown>;
