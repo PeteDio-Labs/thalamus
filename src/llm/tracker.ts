@@ -77,13 +77,16 @@ export class Tracker {
     const url = this.opts.lokiQueryUrl ?? this.opts.lokiUrl?.replace('/push', '/query_range');
     if (!url) return { ok: false, examined: 0, restoredUsd: 0, error: 'no Loki URL' };
     const month = now.toISOString().slice(0, 7);
-    const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+    // Loki refuses a range over 721 hours by default, so a 31-day month reads from 720 hours back at most.
+    const start = Math.max(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1), now.getTime() - 720 * 3_600_000);
+    const LIMIT = 5000;
+    const ids = new Set<string>();
     try {
       const q = new URL(url);
       q.searchParams.set('query', '{job="llm-gateway",event="llm_call"} |~ `"provider":"(haiku|sonnet|opus)"`');
       q.searchParams.set('start', String(BigInt(start) * 1_000_000n));
       q.searchParams.set('end', String(BigInt(now.getTime()) * 1_000_000n));
-      q.searchParams.set('limit', '5000');
+      q.searchParams.set('limit', String(LIMIT));
       q.searchParams.set('direction', 'forward');
       const res = await (this.opts.fetchImpl ?? fetch)(q, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) return { ok: false, examined: 0, restoredUsd: 0, error: `loki answered ${res.status}` };
@@ -97,6 +100,10 @@ export class Tracker {
             const r = JSON.parse(line) as Partial<CallRecord>;
             if (typeof r.costUsd !== 'number' || !(r.costUsd > 0) || typeof r.at !== 'string' || typeof r.provider !== 'string') continue;
             if (!r.at.startsWith(month)) continue;
+            if (typeof r.id === 'string') {
+              if (ids.has(r.id)) continue;
+              ids.add(r.id);
+            }
             const k = `${month}|${r.provider}`;
             this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
             restoredUsd += r.costUsd;
@@ -104,6 +111,8 @@ export class Tracker {
             // A line that is not a record.
           }
         }
+      // Loki returned the oldest records and dropped the rest, so the total is a floor. Say so.
+      if (examined >= LIMIT) return { ok: false, examined, restoredUsd, error: `read the ${LIMIT} record limit; spend is undercounted` };
       return { ok: true, examined, restoredUsd };
     } catch (e) {
       return { ok: false, examined: 0, restoredUsd: 0, error: e instanceof Error ? e.message.slice(0, 120) : 'failed' };

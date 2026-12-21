@@ -168,3 +168,14 @@ describe('restoreSpend', () => {
     expect(await new Tracker({ line: () => {} }).restoreSpend()).toMatchObject({ ok: false, error: 'no Loki URL' });
   });
 });
+
+describe('restoreSpend edge cases', () => {
+  test('drops a repeated id and flags a truncated read', async () => {
+    const line = JSON.stringify({ id: 'a', at: '2026-12-03T00:00:00Z', provider: 'haiku', costUsd: 1 });
+    const mkT = (n: number) => new Tracker({ lokiUrl: 'http://loki/loki/api/v1/push', line: () => {}, fetchImpl: (async () => Response.json({ data: { result: [{ values: Array.from({ length: n }, (_, i) => [String(i), line]) }] } })) as unknown as typeof fetch });
+    const now = new Date('2026-12-21T00:00:00Z');
+    const a = mkT(2);
+    expect(await a.restoreSpend(now)).toMatchObject({ ok: true, restoredUsd: 1 });
+    expect(await mkT(5000).restoreSpend(now)).toMatchObject({ ok: false, error: expect.stringContaining('undercounted') });
+  });
+});
