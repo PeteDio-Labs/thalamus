@@ -1,5 +1,5 @@
 import type { Tracker } from '../llm';
-import { auditDoor, oaiError, readCapped, sha } from './shared';
+import { BodyError, auditDoor, oaiError, readCapped, sha } from './shared';
 import type { Upstream } from './upstream';
 
 const MAX_BODY = 20_000;
@@ -15,14 +15,20 @@ const FIELDS = new Set(['model', 'prompt', 'n', 'size', 'response_format', 'qual
 export async function handleImages(req: Request, caller: string, lane: Upstream, tracker: Tracker): Promise<Response> {
   const started = Date.now();
   return lane.guard(caller, tracker, started, async () => {
-  const bytes = await readCapped(req, MAX_BODY);
-  const raw = bytes ? new TextDecoder().decode(bytes) : '';
-  const input = { hash: sha(raw), chars: bytes?.length ?? MAX_BODY };
+  let input = { hash: '', chars: 0 };
   const bad = (message: string, status = 400) => {
     auditDoor(tracker, caller, lane.model, 'door', started, input, { result: 'error', error: message });
     return oaiError(status, message);
   };
-  if (!bytes) return bad('body over 20 KB', 413);
+  let raw: string;
+  try {
+    const bytes = await readCapped(req, MAX_BODY);
+    raw = new TextDecoder().decode(bytes);
+    input = { hash: sha(raw), chars: bytes.length };
+  } catch (e) {
+    if (e instanceof BodyError) return bad(e.message, e.status);
+    throw e;
+  }
   let b: Record<string, unknown>;
   try {
     b = JSON.parse(raw) as Record<string, unknown>;

@@ -59,6 +59,7 @@ export function loadDoors(env: NodeJS.ProcessEnv = process.env, fetchImpl?: type
 export async function handleDoor(req: Request, pathname: string, doors: Doors, tracker: Tracker): Promise<Response | null> {
   const door = pathname === '/v1/embeddings' ? doors.embeddings : pathname === '/v1/images/generations' ? doors.images : pathname === '/v1/audio/transcriptions' ? doors.whisper : undefined;
   if (!door) return null;
+  // A 405 or 401 reply reaches no model, so it writes no audit record. The caller log is for calls that got past auth.
   if (req.method !== 'POST') return oaiError(405, 'use POST');
   const caller = doorCaller(req, doors.tokens);
   if (!caller) return oaiError(401, 'unauthorized');

@@ -1,6 +1,6 @@
 import type { Tracker } from '../llm';
 import { createHash } from 'node:crypto';
-import { auditDoor, oaiError, readCapped } from './shared';
+import { BodyError, auditDoor, oaiError, readCapped } from './shared';
 import type { Upstream } from './upstream';
 
 /** OpenAI's own limit for this route. */
@@ -24,8 +24,13 @@ export async function handleTranscriptions(req: Request, caller: string, lane: U
   const type = req.headers.get('content-type') ?? '';
   if (!type.startsWith('multipart/form-data')) return bad('body must be multipart/form-data');
   // The cap counts bytes as they arrive, so a chunked upload cannot grow past it before the check.
-  const bytes = await readCapped(req, MAX_AUDIO_BYTES + 100_000);
-  if (!bytes) return bad('audio over 25 MB', 413);
+  let bytes: Uint8Array;
+  try {
+    bytes = await readCapped(req, MAX_AUDIO_BYTES + 100_000, 60_000);
+  } catch (e) {
+    if (e instanceof BodyError) return bad(e.message, e.status);
+    throw e;
+  }
   let form: FormData;
   try {
     form = await new Response(new Blob([bytes.buffer as ArrayBuffer]), { headers: { 'content-type': type } }).formData();
@@ -54,6 +59,16 @@ export async function handleTranscriptions(req: Request, caller: string, lane: U
   if (typeof language === 'string') out.set('language', language);
   const hash = createHash('sha256').update(new Uint8Array(await file.arrayBuffer())).digest('hex').slice(0, 16);
   // fetch sets the multipart boundary header itself, so no content-type goes here.
-  return lane.send('/v1/audio/transcriptions', { body: out }, req, caller, tracker, { hash, chars: file.size }, started);
+  return lane.send('/v1/audio/transcriptions', { body: out }, req, caller, tracker, { hash, chars: file.size }, started, (text, type) => validTranscript(typeof format === 'string' ? format : 'json', text, type));
   });
+}
+
+/** A `text` reply is plain text. The JSON formats must parse and carry a `text` string, so an HTML error page is a lane fault. */
+function validTranscript(format: string, text: string, type: string): boolean {
+  if (format === 'text') return !type.includes('html');
+  try {
+    return typeof (JSON.parse(text) as { text?: unknown }).text === 'string';
+  } catch {
+    return false;
+  }
 }

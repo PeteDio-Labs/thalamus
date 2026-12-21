@@ -106,6 +106,18 @@ describe('embeddings', () => {
     const j = (await r!.json()) as { data: Array<{ embedding: string }> };
     expect([...new Float32Array(Buffer.from(j.data[0]!.embedding, 'base64').buffer.slice(0, 8))]).toEqual([1, 2]);
   });
+  test('the embeddings lane call refuses redirects', async () => {
+    const { tracker } = mk();
+    let opts: RequestInit | undefined;
+    const doors = loadDoors(env(lanes), (async (_u: string, init: RequestInit) => ((opts = init), new Response(json({ embeddings: [[1]] })))) as unknown as typeof fetch);
+    await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker);
+    expect(opts!.redirect).toBe('error');
+  });
+  test('a non-numeric vector element is a 502', async () => {
+    const { tracker } = mk();
+    const doors = loadDoors(env(lanes), reply({ embeddings: [['a', null]] }) as unknown as typeof fetch);
+    expect((await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker))!.status).toBe(502);
+  });
   test('a wrong vector count is a 502, and bad input is a 400', async () => {
     const { tracker } = mk();
     const doors = loadDoors(env(lanes), reply({ embeddings: [[1]] }) as unknown as typeof fetch);
@@ -236,6 +248,24 @@ describe('whisper', () => {
     const req = new Request('http://x/v1/audio/transcriptions', { method: 'POST', headers: { authorization: `Bearer ${TOK}`, 'content-type': 'multipart/form-data; boundary=zz' }, body, duplex: 'half' } as RequestInit);
     expect((await handleDoor(req, '/v1/audio/transcriptions', doors, tracker))!.status).toBe(413);
     expect(sent).toBeLessThan(40);
+  });
+  test('a Whisper 200 that is HTML is a 502', async () => {
+    const { tracker } = mk();
+    const doors = loadDoors(env(cfg), (async () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch);
+    const r = await handleDoor(post('/v1/audio/transcriptions', form({ file: audio() }), { authorization: `Bearer ${TOK}` }), '/v1/audio/transcriptions', doors, tracker);
+    expect(r!.status).toBe(502);
+  });
+  test('a stalled upload times out with 408, is audited and frees the slot', async () => {
+    const { readCapped } = await import('./shared');
+    const { tracker, lines } = mk();
+    const doors = loadDoors(env({ LLM_IMAGE_URL: 'http://img:9' }), reply({ data: [{ b64_json: 'AA' }] }) as unknown as typeof fetch);
+    const stalled = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([1])); } });
+    await expect(readCapped(new Request('http://x', { method: 'POST', body: stalled, duplex: 'half' } as RequestInit), 100, 50)).rejects.toMatchObject({ status: 408 });
+    const aborted = new ReadableStream<Uint8Array>({ start(c) { c.error(new Error('client gone')); } });
+    const req = new Request('http://x/v1/images/generations', { method: 'POST', headers: { authorization: `Bearer ${TOK}` }, body: aborted, duplex: 'half' } as RequestInit);
+    expect((await handleDoor(req, '/v1/images/generations', doors, tracker))!.status).toBe(400);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ result: 'error' });
+    expect((await handleDoor(post('/v1/images/generations', json({ prompt: 'x' })), '/v1/images/generations', doors, tracker))!.status).toBe(200);
   });
   test('a full Whisper lane answers 429 before reading the upload', async () => {
     const { tracker } = mk();

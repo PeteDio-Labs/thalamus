@@ -1,6 +1,6 @@
 import { neverSent } from '../llm/pool';
 import type { Tracker } from '../llm';
-import { auditDoor, oaiError, readCapped, sha, type DoorLane } from './shared';
+import { BodyError, auditDoor, oaiError, readCapped, sha, type DoorLane } from './shared';
 
 const MAX_INPUTS = 64;
 const MAX_CHARS = 8_000;
@@ -41,14 +41,20 @@ export class EmbeddingsDoor {
 
   async handle(req: Request, caller: string, tracker: Tracker): Promise<Response> {
     const started = Date.now();
-    const bytes = await readCapped(req, MAX_BODY);
-    const raw = bytes ? new TextDecoder().decode(bytes) : '';
-    const input = { hash: sha(raw), chars: bytes?.length ?? MAX_BODY };
+    let input = { hash: '', chars: 0 };
     const fail = (status: number, message: string, error: string, lane?: string) => {
       auditDoor(tracker, caller, this.o.model, lane, started, input, { result: 'error', error });
       return oaiError(status, message, status >= 500 ? 'server_error' : 'invalid_request_error');
     };
-    if (!bytes) return fail(413, 'body over 1 MB', 'body over 1 MB');
+    let raw: string;
+    try {
+      const bytes = await readCapped(req, MAX_BODY, 10_000);
+      raw = new TextDecoder().decode(bytes);
+      input = { hash: sha(raw), chars: bytes.length };
+    } catch (err) {
+      if (err instanceof BodyError) return fail(err.status, err.message, err.message);
+      throw err;
+    }
     let b: Record<string, unknown>;
     try {
       b = JSON.parse(raw) as Record<string, unknown>;
@@ -84,7 +90,7 @@ export class EmbeddingsDoor {
         return fail(502, 'the embedding lane sent a bad reply', 'lane reply not JSON', lane.name);
       }
       const vecs = j.embeddings;
-      if (!Array.isArray(vecs) || vecs.length !== inputs.length || !vecs.every((v) => Array.isArray(v) && v.length > 0)) return fail(502, 'the embedding lane sent a bad reply', 'lane reply had the wrong vector count', lane.name);
+      if (!Array.isArray(vecs) || vecs.length !== inputs.length || !vecs.every((v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'number' && Number.isFinite(x)))) return fail(502, 'the embedding lane sent a bad reply', 'lane reply had the wrong vector count', lane.name);
       this.downUntil.delete(lane.name);
       const tokens = j.prompt_eval_count ?? 0;
       const body = { object: 'list', model: lane.model ?? this.o.model, data: vecs.map((v, index) => ({ object: 'embedding', index, embedding: base64 ? Buffer.from(new Float32Array(v as number[]).buffer).toString('base64') : v })), usage: { prompt_tokens: tokens, total_tokens: tokens } };

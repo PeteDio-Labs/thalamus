@@ -76,22 +76,46 @@ export function parseDoorLanes(raw: string | undefined): DoorLane[] | null {
   return new Set(lanes.map((l) => l.name)).size === lanes.length ? lanes : null;
 }
 
-/** Reads a request body up to `max` bytes. Returns null once the body passes the cap, so an oversized upload is never held whole. */
-export async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
+/** A request body that could not be read in full. `status` is the reply to send. */
+export class BodyError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+/**
+ * Reads a request body up to `max` bytes within `deadlineMs`. It throws BodyError when the body passes the cap (413), stalls
+ * past the deadline (408) or the client hangs up (400), so an oversized or stalled upload never holds a lane slot or memory.
+ */
+export async function readCapped(req: Request, max: number, deadlineMs = 30_000): Promise<Uint8Array> {
   if (!req.body) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let n = 0;
   const reader = req.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    n += value.length;
-    if (n > max) {
-      await reader.cancel();
-      return null;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    void reader.cancel().catch(() => {});
+  }, deadlineMs);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (timedOut) throw new BodyError(`body not received in ${deadlineMs} ms`, 408);
+      if (done) break;
+      n += value.length;
+      if (n > max) {
+        await reader.cancel();
+        throw new BodyError(`body over ${max} bytes`, 413);
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch (e) {
+    if (e instanceof BodyError) throw e;
+    throw new BodyError(timedOut ? `body not received in ${deadlineMs} ms` : 'the request body was cut off', timedOut ? 408 : 400);
+  } finally {
+    clearTimeout(timer);
   }
+  if (timedOut) throw new BodyError(`body not received in ${deadlineMs} ms`, 408);
   const out = new Uint8Array(n);
   let o = 0;
   for (const c of chunks) {
