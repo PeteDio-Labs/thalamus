@@ -140,4 +140,11 @@ describe('chat requests', () => {
     expect(costUsd(s, 0, 0, 0, 1_000_000)).toBeCloseTo(1.25, 6);
     expect(costUsd(s, 1_000_000, 0)).toBeCloseTo(1, 6);
   });
+
+  test('a lane pin is refused when the provider has no such lane, and on hosted providers', async () => {
+    const { g } = mk({ ollama: setup(async () => ({ text: 'x', tokensIn: 1, tokensOut: 1 }), { lanes: ['a'] }), haiku: setup(async () => ({ text: 'x', tokensIn: 1, tokensOut: 1 })) });
+    expect((await g.ask({ caller: 't', provider: 'ollama', prompt: 'p', lane: 'zz' })).record.error).toContain('no ollama lane named zz');
+    expect((await g.ask({ caller: 't', provider: 'ollama', prompt: 'p', lane: 'a' })).ok).toBe(true);
+    expect((await g.ask({ caller: 't', provider: 'haiku', prompt: 'p', lane: 'a' })).record.error).toContain('ollama only');
+  });
 });

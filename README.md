@@ -37,7 +37,7 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
-| `LLM_OLLAMA_LANES` | unset | Round robin across Ollama servers: `name=url` or `name=url\|model`, comma-separated. A call goes to the next idle lane. A lane that refuses a connection is skipped for 30 s. Each lane runs one call at a time. A malformed value is ignored and `LLM_OLLAMA_URL` runs alone. Each record names its `lane`. |
+| `LLM_OLLAMA_LANES` | unset | Round robin across Ollama servers: `name=url` or `name=url\|model`, comma-separated. A call goes to the next idle lane. A lane that refuses a connection is skipped for 30 s. Each lane runs one call at a time. A malformed value is ignored and `LLM_OLLAMA_URL` runs alone. Each record names its `lane`. A `POST /v1/ask` body may add `lane` (run there only, no failover) and `numCtx` (2048-32768, Ollama only) for benchmarks. |
 | `LLM_BIND` | `127.0.0.1` | The listen address. The default keeps the service on the host. |
 | `LLM_ANTHROPIC_ENABLED` | off | Turns on the hosted lanes (`haiku`, `sonnet`, `opus`). With it on, the gateway reads the key from Vault. With it off, no hosted lane exists, and an `ANTHROPIC_API_KEY` in the environment is ignored. |
 | `LLM_VAULT_ADDR`, `LLM_VAULT_CACERT` | none | Vault's address and the PEM file of the CA that signed its certificate. |

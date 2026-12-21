@@ -66,6 +66,16 @@ describe('OllamaPool', () => {
     const f = (async (u: string) => { if (u.includes('a:1')) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }); return ok.clone(); }) as unknown as typeof fetch;
     expect((await new OllamaPool(lanes, { fetchImpl: f }).call(req, new AbortController().signal)).lane).toBe('b');
   });
+  test('a pinned lane runs there only, even when it is down, and an unknown lane is refused', async () => {
+    const { hits, f } = mk(['b:1']);
+    const p = new OllamaPool(lanes, { fetchImpl: f });
+    const sig = new AbortController().signal;
+    expect((await p.call({ ...req, lane: 'c' }, sig)).lane).toBe('c');
+    expect((await p.call({ ...req, lane: 'c' }, sig)).lane).toBe('c');
+    await expect(p.call({ ...req, lane: 'b' }, sig)).rejects.toThrow('refused');
+    expect(hits.filter((h) => h === 'a:1')).toHaveLength(0);
+    await expect(p.call({ ...req, lane: 'zz' }, sig)).rejects.toThrow('no ollama lane named zz');
+  });
   test('an HTTP error does not move to another lane', async () => {
     const hits: string[] = [];
     const f = (async (u: string) => { hits.push(u); return new Response('x', { status: 500 }); }) as unknown as typeof fetch;

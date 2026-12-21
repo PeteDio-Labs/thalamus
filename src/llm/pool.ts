@@ -49,7 +49,7 @@ export interface PoolOptions {
  * down. If every healthy lane is busy it still takes the next one in turn and waits there. A lane that
  * refuses the connection is marked down for `downMs` and the call moves to the next lane. A timeout,
  * a reset or an HTTP error does not move on, because the request may have run.
- * A lane carries its own model, so a small card can run a smaller model than the default.
+ * A request that names a `lane` runs on that lane only and never moves on. A lane carries its own model, so a small card can run a smaller model than the default.
  */
 export class OllamaPool {
   private next = 0;
@@ -69,7 +69,12 @@ export class OllamaPool {
   }
 
   /** Lanes in the order this call should try them: idle healthy first, then busy healthy, then down ones as a last resort. */
-  private order(): Lane[] {
+  private order(pinned?: string): Lane[] {
+    if (pinned) {
+      const lane = this.lanes.find((l) => l.name === pinned);
+      if (!lane) throw new Error(`no ollama lane named ${pinned.slice(0, 20)}`);
+      return [lane];
+    }
     const n = this.lanes.length;
     const rotated = Array.from({ length: n }, (_, i) => this.lanes[(this.next + i) % n]!);
     this.next = (this.next + 1) % n;
@@ -81,7 +86,7 @@ export class OllamaPool {
 
   call: ProviderCall = async (req, signal) => {
     let last: unknown;
-    for (const lane of this.order()) {
+    for (const lane of this.order(req.lane)) {
       this.busy.set(lane.name, (this.busy.get(lane.name) ?? 0) + 1);
       try {
         const r = await this.calls.get(lane.name)!(req, signal);

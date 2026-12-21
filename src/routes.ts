@@ -11,7 +11,7 @@ export interface Llm {
   links?: () => LinkStatus | null;
 }
 
-const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens"]);
+const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx"]);
 const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 function bearerOk(req: Request, expected: string): boolean {
@@ -40,10 +40,14 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   const num = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
   if (!num(b.priority, 0, 9)) return Response.json({ error: "priority must be 0-9" }, { status: 400 });
   if (!num(b.maxTokens, 1, 2048)) return Response.json({ error: "maxTokens must be 1-2048" }, { status: 400 });
+  if (b.lane !== undefined && (typeof b.lane !== "string" || !/^[a-z0-9]{1,20}$/.test(b.lane))) return Response.json({ error: "lane must match [a-z0-9], 1-20 chars" }, { status: 400 });
+  if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
   const r = await llm.gateway.ask({
     caller: b.caller,
     provider: b.provider,
     prompt: b.prompt,
+    lane: b.lane as string | undefined,
+    numCtx: b.numCtx as number | undefined,
     system: b.system as string | undefined,
     requestId: b.requestId as string | undefined,
     priority: b.priority as number | undefined,

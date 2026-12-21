@@ -50,6 +50,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
       usdPerMTokIn: 0,
       usdPerMTokOut: 0,
       timeoutMs: num(env.LLM_OLLAMA_TIMEOUT_MS, 60_000),
+      ...(pool ? { lanes: lanes.map((l) => l.name) } : {}),
     },
   };
   let source: VaultKeySource | null = null;
