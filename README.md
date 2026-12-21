@@ -47,6 +47,18 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `idempotent` | ask, chat | `true` retries once on a timeout. The retry is its own audited record with `retry: true`, and the cap counts both. An error, a refusal or a full queue is never retried. Set it only on a call with no side effects. |
 | `jsonSchema` | ask | Ollama only. A JSON schema object (under 20 KB), passed through as Ollama's `format`. On `/v1/chat`, `format` takes the word `json` or a schema object. |
 
+### The model doors (`src/doors/`)
+
+Three OpenAI-shaped routes sit beside `/v1/ask`. Each has its own per-caller bearer from `LLM_DOOR_TOKENS` (`name=token`, tokens of 24 or more characters), so the audit names the caller. A door exists only when its setting is present. A malformed setting, or a door with no token, stops startup. Each call, refused ones included, writes one audit record with hashes and lengths, never the text, the image or the audio. Door calls are recorded under provider `ollama`, with the lane model in `model`. `/health` has no flag for the door upstreams, so make one live call per door after a deploy. The caller's `model` field is ignored: the lane picks the model.
+
+| Route | Setting | Behavior |
+|---|---|---|
+| `POST /v1/embeddings` | `LLM_EMBED_LANES` (`name=url[\|model]`, comma-separated), `LLM_EMBED_MODEL` (default `qwen3-embedding:0.6b`) | `input` is one string or up to 64 strings of up to 8000 chars. Round robin across the lanes through Ollama's `/api/embed`. Only a refused connection moves to the next lane. Startup refuses lanes that name different models. `encoding_format` may be `float` or `base64`. Every lane serves one model, so an index built on one lane stays valid on another. |
+| `POST /v1/images/generations` | `LLM_IMAGE_URL`, `LLM_IMAGE_MODEL` | Forwards to any server that speaks this route. One image per call (`n` is 1), base64 PNG only, sizes 512, 768 or 1024 square, a 300 s deadline, and one request at a time (a second gets 429). Unknown fields are refused, `quality`, `style` and `user` are accepted and ignored, and a reply that is not JSON with one `b64_json` image is a 502. |
+| `POST /v1/audio/transcriptions` | `LLM_WHISPER_URL`, `LLM_WHISPER_MODEL` | Multipart upload up to 25 MB, forwarded to a Whisper server with the lane's model. `language` and `response_format` (`json`, `text`, `verbose_json`) pass through. Two at a time. |
+
+The image and Whisper lanes need a server that speaks the OpenAI route. Thalamus does not run a model, and ComfyUI does not speak this route, so the image lane needs a small adapter in front of it. The image model is not chosen: it waits on PET-1209's GPU test on Otto.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |

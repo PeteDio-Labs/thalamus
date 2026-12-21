@@ -5,6 +5,7 @@ import { ConfigError, loadConfig } from "./config";
 import { IDLE_TIMEOUT_SECONDS } from "./serve-options";
 import { getLlm } from "./llm/runtime";
 import { Metrics, createMetricsApp } from "./metrics";
+import { DoorConfigError, loadDoors } from "./doors";
 
 try {
   const config = loadConfig();
@@ -31,12 +32,13 @@ try {
     coderAuth,
   };
   if (!llm.askToken && callers.entries.length === 0) console.warn("No LLM_CALLER_TOKENS and no LLM_ASK_TOKEN: POST /v1/ask and /v1/chat refuse every request");
+  const doors = loadDoors();
   const ollamaUrl = (process.env.LLM_OLLAMA_URL || "http://192.168.50.246:11434").replace(/\/$/, "");
   const checks = {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
-  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks }) });
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, doors }) });
   start();
   // Metrics (PET-1079) get their own listener, so the API stays on loopback while Prometheus on 240 scrapes
   // this one. It carries counts, lane names and caller names, no text and no credential. Off until a port is set.
@@ -54,7 +56,7 @@ try {
   }
   console.log(`listening on :${config.port}`);
 } catch (e) {
-  if (!(e instanceof ConfigError) && !(e instanceof CallerTokenError)) throw e;
+  if (!(e instanceof ConfigError) && !(e instanceof CallerTokenError) && !(e instanceof DoorConfigError)) throw e;
   // Exit 2 is the contract the CI smoke test checks: no config, no service.
   console.error(`config error: ${e.message}`);
   process.exit(2);

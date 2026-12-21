@@ -233,7 +233,8 @@ const RECORD_FIELDS = new Set(["caller", "model", "effort", "seconds", "result",
  * carries no text, no tokens and no cost, and provider `codex` is outside the hosted cap.
  */
 export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
-  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
   const raw = await req.text();
   if (Buffer.byteLength(raw) > 4_096) return Response.json({ error: "body over 4 KB" }, { status: 413 });
   let b: Record<string, unknown>;
@@ -245,7 +246,9 @@ export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
   if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
   const unknown = Object.keys(b).filter((k) => !RECORD_FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
-  if (typeof b.caller !== "string" || !CALLER.test(b.caller)) return Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 });
+  // A per-caller token fixes the caller, as on /v1/ask: a body that names another one is a 403.
+  const who = callerFor(id, b.caller, llm.callers);
+  if ("error" in who) return who.error;
   if (typeof b.model !== "string" || !/^[\w.-]{1,60}$/.test(b.model)) return Response.json({ error: "model must match [A-Za-z0-9_.-], 1-60 chars" }, { status: 400 });
   if (b.effort !== "low" && b.effort !== "medium" && b.effort !== "high") return Response.json({ error: "effort must be low, medium or high" }, { status: 400 });
   if (typeof b.seconds !== "number" || !Number.isFinite(b.seconds) || b.seconds < 0 || b.seconds > 7200) return Response.json({ error: "seconds must be 0-7200" }, { status: 400 });
@@ -253,9 +256,9 @@ export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
   if (typeof b.requestId !== "string" || !b.requestId || b.requestId.length > 100) return Response.json({ error: "requestId must be a string of 1-100 chars" }, { status: 400 });
   const r: CallRecord = {
     // The id carries the provider, so a hosted call that reuses this caller and request id is never dropped as a replay.
-    id: callId(`codex:${b.caller}`, b.requestId),
+    id: callId(`codex:${who.caller}`, b.requestId),
     at: new Date().toISOString(),
-    caller: b.caller,
+    caller: who.caller,
     provider: "codex",
     model: `${b.model}:${b.effort}`,
     promptHash: sha("external"),
