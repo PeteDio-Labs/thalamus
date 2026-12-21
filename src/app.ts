@@ -1,6 +1,6 @@
 import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
-import { handleAsk, handleBatch, handleChat, handleMode, type Llm } from "./routes";
+import { handleAsk, handleBatch, handleChat, handleMode, handleRecord, type Llm } from "./routes";
 import { handleCompletions } from "./cortex/openai";
 
 /** One check per dependency, for example `{ db: () => repo.ping() }`. A check that throws counts as down. */
@@ -52,6 +52,9 @@ export function createApp({ verifier, checks = {}, llm, fetchImpl, coderIdleMs, 
     if (llm && (pathname === "/v1/batch" || pathname.startsWith("/v1/batch/"))) return handleBatch(req, llm, pathname);
 
     if (llm && pathname === "/v1/chat" && req.method === "POST") return handleChat(req, llm);
+
+    // A model call that ran elsewhere (Codex on 248) writes its audit record here. Same bearer as /v1/ask.
+    if (llm && pathname === "/v1/record" && req.method === "POST") return handleRecord(req, llm);
 
     // The coding door (Cortex): OpenAI-shaped, with its own per-caller bearer, for Qwen Code and similar CLIs.
     if (llm?.cortex && llm.coderAuth && pathname === "/v1/chat/completions" && req.method === "POST") return handleCompletions(req, llm.cortex, llm.tracker, llm.coderAuth, fetchImpl, coderIdleMs, coderTotalMs);

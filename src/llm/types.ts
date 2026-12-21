@@ -1,5 +1,5 @@
 /** Shared shapes for the model queue and the call tracker (PET llm-gateway). */
-export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus';
+export type Provider = 'ollama' | 'haiku' | 'sonnet' | 'opus' | 'codex';
 
 /** The hosted lanes. They share one monthly cap, because they draw on one credit balance. */
 export const HOSTED: readonly Provider[] = ['haiku', 'sonnet', 'opus'];
