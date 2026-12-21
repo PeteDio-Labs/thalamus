@@ -25,7 +25,7 @@ export function parseCoderTokens(raw: string | undefined): { auth: CoderAuth; sk
     const i = part.indexOf('=');
     const name = part.slice(0, i);
     const tok = part.slice(i + 1);
-    if (i < 1 || !CALLER.test(name) || tok.length < 24) skipped++;
+    if (i < 1 || !CALLER.test(name) || tok.length < 24 || tokens.has(tok)) skipped++;
     else tokens.set(tok, name);
   }
   return { auth: { tokens }, skipped };

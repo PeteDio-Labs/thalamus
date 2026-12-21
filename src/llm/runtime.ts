@@ -66,6 +66,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   if (lanesRaw) {
     const idleMs = num(env.LLM_CODING_IDLE_MS, 600_000);
     if (idleMs < 1000) throw new ConfigError('LLM_CODING_IDLE_MS must be at least 1000');
+    if (pool) console.warn('LLM_CORTEX_LANES is set, so LLM_OLLAMA_LANES is ignored; pinned lane names are Cortex lane ids');
     cortex = new Cortex(parseCortexLanes(lanesRaw), { idleMs });
     providers.ollama!.call = cortexProvider(cortex);
     providers.ollama!.concurrency = cortex.lanes.length;

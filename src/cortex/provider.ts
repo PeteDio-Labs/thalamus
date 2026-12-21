@@ -8,19 +8,25 @@ import { Cortex, needFor, neverSent } from './cortex';
  * gateway, because the lane may already be running the request.
  */
 export function cortexProvider(cortex: Cortex, fetchImpl: typeof fetch = fetch): ProviderCall {
+  const busy = new Map<string, number>();
   return async (req, signal) => {
     const chars = req.chat ? JSON.stringify(req.chat.messages).length : req.prompt.length + (req.system?.length ?? 0);
-    const need = needFor(chars, req.chat?.numCtx);
-    const plan = req.lane ? cortex.plan(need).filter((p) => p.lane.id === req.lane) : cortex.plan(need);
+    const need = needFor(chars, req.chat?.numCtx ?? req.numCtx);
+    const all = req.lane ? cortex.plan(need).filter((p) => p.lane.id === req.lane) : cortex.plan(need);
+    // Same tier first, idle lanes ahead of busy ones within it (the order the pool gave).
+    const plan = req.lane ? all : all.map((p, i) => ({ p, i })).sort((a, b) => (a.p.lane.role === b.p.lane.role && cortex.health.get(a.p.lane.id)?.up === cortex.health.get(b.p.lane.id)?.up ? (busy.get(a.p.lane.id) ?? 0) - (busy.get(b.p.lane.id) ?? 0) : 0) || a.i - b.i).map((x) => x.p);
     if (!plan.length) throw new Error(req.lane ? `no cortex lane named ${req.lane.slice(0, 40)} serves a ${need} request` : `no lane serves a ${need} request in ${cortex.mode()} mode`);
     let last: unknown;
     for (const { lane, model } of plan) {
+      busy.set(lane.id, (busy.get(lane.id) ?? 0) + 1);
       try {
         const r = await ollamaProvider(lane.url, model, fetchImpl, req.numCtx ?? (need === 'long' ? 32768 : undefined))(req, signal);
         return { ...r, lane: lane.id, model };
       } catch (e) {
-        if (!neverSent(e)) throw e;
+        if (!neverSent(e)) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.id });
         last = e;
+      } finally {
+        busy.set(lane.id, (busy.get(lane.id) ?? 1) - 1);
       }
     }
     throw last;

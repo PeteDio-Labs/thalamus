@@ -225,6 +225,7 @@ describe("the coding door", () => {
     expect((await post(a, { messages: [{ role: "user", content: "hi" }] }, null)).status).toBe(401);
     expect((await post(a, { messages: [{ role: "user", content: "hi" }] }, "wrong")).status).toBe(401);
     expect(parseCoderTokens("a=short").skipped).toBe(1);
+    expect(parseCoderTokens(`a=${TOKEN},b=${TOKEN}`).skipped).toBe(1);
     expect(parseCoderTokens(undefined).auth.tokens.size).toBe(0);
   });
   test("forwards to the coder lane with the lane's model, opens the lease, and audits the call", async () => {
