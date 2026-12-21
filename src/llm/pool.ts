@@ -86,14 +86,16 @@ export class OllamaPool {
 
   call: ProviderCall = async (req, signal) => {
     let last: unknown;
+    const hops: string[] = [];
     for (const lane of this.order(req.lane)) {
+      hops.push(lane.name);
       this.busy.set(lane.name, (this.busy.get(lane.name) ?? 0) + 1);
       try {
         const r = await this.calls.get(lane.name)!(req, signal);
         this.downUntil.delete(lane.name);
-        return { ...r, lane: lane.name };
+        return { ...r, lane: lane.name, hops };
       } catch (e) {
-        if (!neverSent(e) || signal.aborted) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.name });
+        if (!neverSent(e) || signal.aborted) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.name, hops });
         this.downUntil.set(lane.name, this.now() + (this.o.downMs ?? 30_000));
         last = e;
       } finally {
@@ -101,6 +103,6 @@ export class OllamaPool {
       }
     }
     const reason = (last as Error | undefined)?.message?.slice(0, 120) ?? 'none';
-    throw new Error(req.lane ? `ollama lane ${req.lane.slice(0, 40)} refused the connection: ${reason}` : `every ollama lane refused the connection: ${reason}`);
+    throw Object.assign(new Error(req.lane ? `ollama lane ${req.lane.slice(0, 40)} refused the connection: ${reason}` : `every ollama lane refused the connection: ${reason}`), { hops });
   };
 }

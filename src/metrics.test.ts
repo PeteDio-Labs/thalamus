@@ -1,0 +1,88 @@
+import { describe, expect, test } from "bun:test";
+import { createMetricsApp, Metrics } from "./metrics";
+import { Gateway, OllamaPool, Tracker, parseLanes } from "./llm";
+import { traceFrom } from "./trace";
+
+const ollamaOk = { message: { content: "hi" }, prompt_eval_count: 7, eval_count: 3 };
+
+function setup(down: string[] = []) {
+  const f = (async (u: string) => {
+    const host = new URL(u).host;
+    if (down.includes(host)) throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    if (u.endsWith("/api/version")) return Response.json({ version: "0" });
+    return Response.json(ollamaOk);
+  }) as unknown as typeof fetch;
+  const lanes = parseLanes("a=http://a:1,b=http://b:1", "m");
+  const pool = new OllamaPool(lanes, { fetchImpl: f });
+  const tracker = new Tracker({ line: () => {} });
+  const gateway = new Gateway({
+    tracker,
+    hostedMonthlyCapUsd: 10,
+    providers: { ollama: { model: "m", call: pool.call, concurrency: 2, usdPerMTokIn: 0, usdPerMTokOut: 0, timeoutMs: 5000, lanes: ["a", "b"] } },
+  });
+  const metrics = new Metrics({ tracker, gateway, capUsd: 10, pool, fetchImpl: f });
+  return { gateway, metrics, tracker };
+}
+
+describe("trace ids", () => {
+  test("a valid x-trace-id is read and a bad one is dropped", () => {
+    expect(traceFrom(new Request("http://x", { headers: { "x-trace-id": "kuma-123_a:b.c" } }))).toBe("kuma-123_a:b.c");
+    expect(traceFrom(new Request("http://x", { headers: { "x-trace-id": "bad id" } }))).toBeUndefined();
+    expect(traceFrom(new Request("http://x", { headers: { "x-trace-id": "x".repeat(65) } }))).toBeUndefined();
+    expect(traceFrom(new Request("http://x"))).toBeUndefined();
+  });
+
+  test("the audit record carries the trace id and the lanes tried", async () => {
+    const { gateway } = setup(["a:1"]);
+    const r = await gateway.ask({ caller: "triage", provider: "ollama", prompt: "p", traceId: "alert-42", lane: "a" }).catch((e) => e);
+    // Pinned to a refused lane: an error record that still names the trace and the hop.
+    expect(r.record.traceId).toBe("alert-42");
+    expect(r.record.hops).toEqual(["a"]);
+    const ok = await gateway.ask({ caller: "triage", provider: "ollama", prompt: "p", requestId: "req-1" });
+    expect(ok.record.traceId).toBe("req-1");
+    expect(ok.record.hops).toHaveLength(1);
+  });
+
+  test("a failover shows every lane tried", async () => {
+    const { gateway } = setup(["a:1"]);
+    // The pool starts at lane a, which refuses, so the call lands on b and both are hops.
+    const r = await gateway.ask({ caller: "triage", provider: "ollama", prompt: "p", traceId: "t1" });
+    expect(r.ok).toBe(true);
+    expect(r.record.lane).toBe("b");
+    expect(r.record.hops).toEqual(["a", "b"]);
+  });
+});
+
+describe("metrics", () => {
+  test("counts calls, tokens and failovers, and says what each lane does now", async () => {
+    const { gateway, metrics } = setup(["a:1"]);
+    await gateway.ask({ caller: "triage", provider: "ollama", prompt: "p", traceId: "t1" });
+    const text = await metrics.render();
+    expect(text).toContain('thalamus_calls_total{caller="triage",provider="ollama",lane="b",result="ok"} 1');
+    expect(text).toContain('thalamus_tokens_total{caller="triage",provider="ollama",lane="b",direction="in"} 7');
+    expect(text).toContain('thalamus_tokens_total{caller="triage",provider="ollama",lane="b",direction="out"} 3');
+    expect(text).toContain("thalamus_failovers_total 1");
+    expect(text).toContain('thalamus_lane_up{lane="a",model="m"} 0');
+    expect(text).toContain('thalamus_lane_up{lane="b",model="m"} 1');
+    expect(text).toContain("thalamus_hosted_cap_usd 10");
+    expect(text).toContain('thalamus_call_seconds_count{provider="ollama",lane="b"} 1');
+    expect(text).not.toContain("t1");
+  });
+
+  test("an unconfigured provider still counts as a call", async () => {
+    const { gateway, metrics } = setup();
+    await gateway.ask({ caller: "x", provider: "haiku", prompt: "p" });
+    const text = await metrics.render();
+    expect(text).toContain('result="error"');
+  });
+
+  test("the metrics listener serves /metrics only", async () => {
+    const { metrics } = setup();
+    const app = createMetricsApp(metrics);
+    const ok = await app(new Request("http://x/metrics"));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toContain("text/plain");
+    expect((await app(new Request("http://x/v1/ask", { method: "POST" }))).status).toBe(404);
+    expect((await app(new Request("http://x/metrics", { method: "POST" }))).status).toBe(404);
+  });
+});

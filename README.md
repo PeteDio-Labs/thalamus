@@ -66,3 +66,24 @@ Every minute the gateway probes Ollama (`/api/version`) and, when a key is loade
 `key` is one of `off`, `pending`, `loaded`, `vault_unreachable`, `vault_sealed`, `vault_denied`, `secret_missing`. `connected` is `null` when there is no key to probe, `false` when Anthropic refused the key or did not answer. `GET /api/llm/usage` returns the latest report as `links`.
 
 The hosted-spend counter never evicts, so Ollama traffic cannot push spend out. At startup the gateway reads this month's `llm_call` records back from Loki (`job="llm-gateway"`) and adds their cost, so a restart does not reset the cap. It logs `spend restore:` with the records read, or the reason it read none. If Loki is down, the cap counts from that start. `GET /api/llm/usage` returns `hostedSpendUsd` and `remainingUsd`. A request that queued before the cap was reached is checked again when it runs, and a call that fails after billing tokens (a `max_tokens` stop) still records its cost.
+
+### Trace ids and metrics (CHG-0002)
+
+`POST /v1/ask` and `POST /v1/chat` read an optional `x-trace-id` header (1-64 characters from `A-Za-z0-9._:-`, for example a Kuma alert ref). A malformed one is dropped, not refused. The audit record carries it as `traceId` (it falls back to `requestId`), and the reply echoes it in the same header. A record also carries `hops`: every Ollama lane the call tried, in order, so a failover shows as two names. The `llm_call` line in Loki holds both, so `{job="llm-gateway"} |= "<id>"` finds the call. The id is for tracing and grants nothing.
+
+Set `LLM_METRICS_PORT` to serve Prometheus metrics on a second listener (`LLM_METRICS_BIND`, default `127.0.0.1`). It answers `GET /metrics` and nothing else, so the API stays on loopback. It is off until the port is set, and it carries counts, caller names and lane names, never text. A scrape probes each lane's `/api/version`.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `thalamus_calls_total` | counter | caller, provider, lane, result |
+| `thalamus_tokens_total` | counter | caller, provider, lane, direction |
+| `thalamus_cost_usd_total` | counter | caller, provider |
+| `thalamus_failovers_total` | counter | none |
+| `thalamus_call_seconds`, `thalamus_queue_seconds` | histogram | provider, lane (queue: provider) |
+| `thalamus_queue_depth` | gauge | provider |
+| `thalamus_hosted_spend_usd`, `thalamus_hosted_cap_usd` | gauge | none |
+| `thalamus_lane_up`, `_lane_marked_down`, `_lane_inflight` | gauge | lane |
+| `thalamus_lane_last_ok_timestamp_seconds` | gauge | lane |
+| `thalamus_anthropic_link_up`, `thalamus_anthropic_enabled` | gauge | none |
+
+Counters start at zero on each process start, and Prometheus reads that as a reset. The coding mode and lease gauges join this list when the Cortex lease (thalamus#14) merges.
