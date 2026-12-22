@@ -43,6 +43,7 @@ describe("fact check", () => {
   test("a quote must be in the cited source", () => {
     expect(quoteProblem(claim, chunks)).toBeNull();
     expect(quoteProblem({ ...claim, text: "The skip may cause failures" }, chunks)).toContain("guesses");
+    expect(quoteProblem({ ...claim, text: "Likely the skip breaks it" }, chunks)).toContain("guesses");
     expect(quoteProblem({ ...claim, text: "Backups skip it since May" }, chunks)).toBeNull();
     expect(quoteProblem({ ...claim, chunk: "C9" }, chunks)).toContain("not in the pack");
     expect(quoteProblem({ ...claim, quote: "skips" }, chunks)).toContain("too short");
