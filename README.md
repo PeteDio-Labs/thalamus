@@ -29,15 +29,54 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 
 | Route | Auth | Use |
 |---|---|---|
-| `POST /v1/ask` | bearer `LLM_ASK_TOKEN` (empty refuses all) | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
-| `POST /v1/chat` | bearer `LLM_ASK_TOKEN` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
+| `POST /v1/ask` | bearer from `LLM_CALLER_TOKENS` (one per caller), or the legacy `LLM_ASK_TOKEN` | A service asks a model. `provider` is `ollama`, `haiku`, `sonnet` or `opus`. Unknown fields are refused. 429 when the hosted cap is reached. |
+| `POST /v1/chat` | same bearers as `/v1/ask` | lab-agent's tool loop. Ollama-shaped `messages`, optional `tools`, `format: "json"`, `numCtx`. Runs on the local model only, and the caller cannot pick one. Refuses a body over 200 KB. Returns `text`, `toolCalls` and the audit record. |
+| `POST /v1/batch` | same bearers as `/v1/ask` | Submit 1-100 `requests` (`id`, `prompt`, optional `system`, `maxTokens`) to the Message Batches API at half price. `provider` is `haiku`, `sonnet` or `opus`. The gateway holds the worst case against the monthly cap while the batch runs, and answers 429 when it would pass the cap. Returns 202 with `batchId`. Off when the hosted lanes are off. |
+| `GET /v1/batch/<id>` | same bearers as `/v1/ask` | Status and counts. Once the batch has ended, the texts, and one audit record per request at half price. A batch is read once. After a gateway restart, add `?caller=<name>&provider=<name>`. |
 | `GET /api/llm/calls?limit=` | Access JWT | Recent audit records, with a count of records examined. |
+| `POST /v1/record` | `LLM_ASK_TOKEN` bearer | Writes one audit record for a model call that ran elsewhere, such as a Codex review on 248 (`PET-1214`). It runs no model, and the record has no text, tokens or cost. Fields: `caller`, `model`, `effort`, `seconds`, `result` (`ok`, `error`, `timeout`, `rate_limited`), `requestId`. |
 | `GET /api/llm/usage` | Access JWT | This month's calls, tokens and cost per model, the cap and queue depth. |
+
+### Job classes, schemas and retries (PET-1074)
+
+`POST /v1/ask` and `POST /v1/chat` take three more fields. `GET /api/llm/jobs` (Access JWT) lists the classes.
+
+| Field | Routes | Effect |
+| --- | --- | --- |
+| `job` | ask, chat | A class: `cortex/fast` (priority 0, 300 tokens, 4K window, idempotent), `cortex/think` (1500 tokens, 16K window) or `cortex/tools` (1024 tokens, 8K window). It fills `priority`, `maxTokens`, `numCtx` and `idempotent` where the request left them unset. A field you set wins. An unknown class is a 502 with the reason on the record. The record carries `job`. |
+| `idempotent` | ask, chat | `true` retries once on a timeout. The retry is its own audited record with `retry: true`, and the cap counts both. An error, a refusal or a full queue is never retried. Set it only on a call with no side effects. |
+| `jsonSchema` | ask | Ollama only. A JSON schema object (under 20 KB), passed through as Ollama's `format`. On `/v1/chat`, `format` takes the word `json` or a schema object. |
+
+### The model doors (`src/doors/`)
+
+Three OpenAI-shaped routes sit beside `/v1/ask`. Each has its own per-caller bearer from `LLM_DOOR_TOKENS` (`name=token`, tokens of 24 or more characters), so the audit names the caller. A door exists only when its setting is present. A malformed setting, or a door with no token, stops startup. Each call, refused ones included, writes one audit record with hashes and lengths, never the text, the image or the audio. Door calls are recorded under provider `ollama`, with the lane model in `model`. `/health` has no flag for the door upstreams, so make one live call per door after a deploy. The caller's `model` field is ignored: the lane picks the model.
+
+| Route | Setting | Behavior |
+|---|---|---|
+| `POST /v1/embeddings` | `LLM_EMBED_LANES` (`name=url[\|model]`, comma-separated), `LLM_EMBED_MODEL` (default `qwen3-embedding:0.6b`) | `input` is one string or up to 64 strings of up to 8000 chars. Round robin across the lanes through Ollama's `/api/embed`. Only a refused connection moves to the next lane. Startup refuses lanes that name different models. `encoding_format` may be `float` or `base64`. Every lane serves one model, so an index built on one lane stays valid on another. |
+| `POST /v1/images/generations` | `LLM_IMAGE_URL`, `LLM_IMAGE_MODEL` | Forwards to any server that speaks this route. One image per call (`n` is 1), base64 PNG only, sizes 512, 768 or 1024 square, a 300 s deadline, and one request at a time (a second gets 429). Unknown fields are refused, `quality`, `style` and `user` are accepted and ignored, and a reply that is not JSON with one `b64_json` image is a 502. |
+| `POST /v1/audio/transcriptions` | `LLM_WHISPER_URL`, `LLM_WHISPER_MODEL` | Multipart upload up to 25 MB, forwarded to a Whisper server with the lane's model. `language` and `response_format` (`json`, `text`, `verbose_json`) pass through. Two at a time. |
+
+The image and Whisper lanes need a server that speaks the OpenAI route. Thalamus does not run a model, and ComfyUI does not speak this route, so the image lane needs a small adapter in front of it. The image model is not chosen: it waits on PET-1209's GPU test on Otto.
+
+### The ComfyUI image shim (`src/shims/`)
+
+ComfyUI speaks its own graph API, not `POST /v1/images/generations`, so the image door needs a translator. The shim is a separate process that runs on the host with ComfyUI. It fills a workflow template, queues it, waits for the PNG and returns it as base64. Point `LLM_IMAGE_URL` at the shim.
+
+| Setting | Effect |
+|---|---|
+| `SHIM_TOKEN` | Required, 24 or more characters. The shim exits 2 without it. Thalamus sends it as the upstream bearer. |
+| `COMFY_URL`, `SHIM_BIND`, `SHIM_PORT` | ComfyUI's address (default `http://127.0.0.1:8188`) and where the shim listens (default `127.0.0.1:8189`). |
+| `COMFY_CHECKPOINT` | The SDXL checkpoint file name. The built-in workflow is SDXL text to image. |
+| `COMFY_WORKFLOW_FILE` | An API-format workflow for another model, such as FLUX.1 schnell. It uses `{{prompt}}`, `{{width}}`, `{{height}}` and `{{seed}}`, and the shim refuses a file with no `{{prompt}}`. |
+
+Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports whether ComfyUI answers. One image runs at a time, and a second request gets 429. The deadline is 240 s, and a timed-out job is interrupted and dropped from ComfyUI's queue. The model, the workflow and the checkpoint wait on PET-1209's GPU test on Otto, and nothing here has run against a real ComfyUI.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
 | `LLM_OLLAMA_LANES` | unset | Round robin across Ollama servers: `name=url` or `name=url\|model`, comma-separated. A call goes to the next idle lane. A lane that refuses a connection is skipped for 30 s. Each lane runs one call at a time. A malformed value is ignored and `LLM_OLLAMA_URL` runs alone. Each record names its `lane`. A `POST /v1/ask` body may add `lane` (run there only, no failover) and `numCtx` (2048-32768, Ollama only) for benchmarks. |
+| `LLM_CALLER_TOKENS` | unset | One bearer per caller: `reflex=<token>,pulse=<token>`, each token at least 24 characters. The token fixes the audit `caller`: a body `caller` is optional, and one that names another caller is a 403. A malformed entry, a duplicate or a shared token stops startup with exit 2. The legacy `LLM_ASK_TOKEN` still works, trusts the body `caller`, and is retired by unsetting it once every caller has its own token. |
 | `LLM_BIND` | `127.0.0.1` | The listen address. The default keeps the service on the host. |
 | `LLM_ANTHROPIC_ENABLED` | off | Turns on the hosted lanes (`haiku`, `sonnet`, `opus`). With it on, the gateway reads the key from Vault. With it off, no hosted lane exists, and an `ANTHROPIC_API_KEY` in the environment is ignored. |
 | `LLM_VAULT_ADDR`, `LLM_VAULT_CACERT` | none | Vault's address and the PEM file of the CA that signed its certificate. |
@@ -46,6 +85,29 @@ Every model request goes through `Gateway.ask`. It queues per provider (lower `p
 | `LLM_ANTHROPIC_MONTHLY_CAP_USD` | 100 (`LLM_HAIKU_MONTHLY_CAP_USD` still works) | One cap for all hosted lanes together. |
 | `LLM_ANTHROPIC_EFFORT` | `low` | `output_config.effort` on every hosted call. Thinking bills as output, so `low` keeps routine calls cheap. |
 | `LLM_<HAIKU\|SONNET\|OPUS>_MODEL`, `_USD_PER_MTOK_IN`, `_OUT`, `_TIMEOUT_MS` | `claude-haiku-5-5` at $0.10 and $0.50, `claude-sonnet-5-5` at $2 and $10, `claude-opus-5-5` at $4 and $20 | Prices come from Anthropic's pricing page (read 2026-12-08). Haiku 5.5 charges $0.50 and $2.50 for a prompt over 100,000 tokens, and the gateway applies that. |
+
+### Cortex: the GPU pool (`src/cortex/`)
+
+Cortex puts several Ollama lanes behind the `ollama` provider (PET-1066). It is off until `LLM_CORTEX_LANES` is set, and then `/v1/ask` and `/v1/chat` pick a lane for each call. A lane is one Ollama endpoint on one card. It has a role, `boost` (preferred) or `floor` (always serves), and a model per need: `short` (the default), `long` (a prompt over about 6,000 tokens or a `numCtx` over 8K, run at 32K context) and `coder`.
+
+| Mode | Where a request goes |
+|---|---|
+| `normal` | The boost lane first, then the floor lane. A lane that is down sorts last. |
+| `coding` | Only the floor lane, because the boost lane holds the coder. A coder request goes to a lane that has a `coder` model. |
+
+A request to `POST /v1/chat/completions` opens a coding lease. The lease stays open while a coder request runs and for `LLM_CODING_IDLE_MS` after the last one ends. When it ends, Cortex asks the boost lane to unload the coder, so the 14B loads at once. A fallback to the next lane happens only when the failure proves the request never left (a refused or unreachable connection). A timeout propagates, as it does for every client of this gateway.
+
+| Route | Auth | Use |
+|---|---|---|
+| `POST /v1/chat/completions` | bearer from `LLM_CODER_TOKENS` | OpenAI-shaped, with streaming and tool calls, for Qwen Code and similar CLIs. The lane's own OpenAI endpoint serves it. The caller cannot pick the model or lane. The body is capped at 2 MB, with two requests in flight. Each call writes one audit record with its lane, model and tokens. |
+| `POST /v1/mode` | bearer `LLM_ASK_TOKEN` | Force `coding` or `normal` for 1 to 480 minutes, or send `auto`. |
+| `GET /api/llm/cortex` | Access JWT | Mode, lease end, override, and each lane's health. |
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LLM_CORTEX_LANES` | unset (Cortex off) | A JSON array of lanes: `{"id":"laptop","url":"http://192.168.50.182:11434","role":"boost","models":{"short":"qwen3-gpu:14b","long":"qwen3:8b","coder":"qwen2.5-coder:14b"}}`. It needs a `floor` lane with a `short` model. A malformed list stops startup. |
+| `LLM_CODER_TOKENS` | none | `name=token,name2=token2`. A token is at least 24 characters. With none set, the coder route refuses every request. It needs `LLM_CORTEX_LANES`. |
+| `LLM_CODING_IDLE_MS` | `600000` | How long the lease stays open after the last coder request. |
 
 ### The Kafka call feed
 
@@ -70,3 +132,24 @@ Every minute the gateway probes Ollama (`/api/version`) and, when a key is loade
 `key` is one of `off`, `pending`, `loaded`, `vault_unreachable`, `vault_sealed`, `vault_denied`, `secret_missing`. `connected` is `null` when there is no key to probe, `false` when Anthropic refused the key or did not answer. `GET /api/llm/usage` returns the latest report as `links`.
 
 The hosted-spend counter never evicts, so Ollama traffic cannot push spend out. At startup the gateway reads this month's `llm_call` records back from Loki (`job="llm-gateway"`) and adds their cost, so a restart does not reset the cap. It logs `spend restore:` with the records read, or the reason it read none. If Loki is down, the cap counts from that start. `GET /api/llm/usage` returns `hostedSpendUsd` and `remainingUsd`. A request that queued before the cap was reached is checked again when it runs, and a call that fails after billing tokens (a `max_tokens` stop) still records its cost.
+
+### Trace ids and metrics (CHG-0002)
+
+`POST /v1/ask` and `POST /v1/chat` read an optional `x-trace-id` header (1-64 characters from `A-Za-z0-9._:-`, for example a Kuma alert ref). A malformed one is dropped, not refused. The audit record carries it as `traceId` (it falls back to `requestId`), and the reply echoes it in the same header. A record also carries `hops`: every Ollama lane the call tried, in order, so a failover shows as two names. The `llm_call` line in Loki holds both, so `{job="llm-gateway"} |= "<id>"` finds the call. The id is for tracing and grants nothing.
+
+Set `LLM_METRICS_PORT` to serve Prometheus metrics on a second listener (`LLM_METRICS_BIND`, default `127.0.0.1`). It answers `GET /metrics` and nothing else, so the API stays on loopback. It is off until the port is set, and it carries counts, caller names and lane names, never text. A scrape probes each lane's `/api/version`.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `thalamus_calls_total` | counter | caller, provider, lane, result |
+| `thalamus_tokens_total` | counter | caller, provider, lane, direction |
+| `thalamus_cost_usd_total` | counter | caller, provider |
+| `thalamus_failovers_total` | counter | none |
+| `thalamus_call_seconds`, `thalamus_queue_seconds` | histogram | provider, lane (queue: provider) |
+| `thalamus_queue_depth` | gauge | provider |
+| `thalamus_hosted_spend_usd`, `thalamus_hosted_cap_usd` | gauge | none |
+| `thalamus_lane_up`, `_lane_marked_down`, `_lane_inflight` | gauge | lane |
+| `thalamus_lane_last_ok_timestamp_seconds` | gauge | lane |
+| `thalamus_anthropic_link_up`, `thalamus_anthropic_enabled` | gauge | none |
+
+Counters start at zero on each process start, and Prometheus reads that as a reset. With Cortex on (`LLM_CORTEX_LANES`), lane state comes from Cortex's own health probe, and `thalamus_coding_mode`, `thalamus_coding_forced`, `thalamus_coder_inflight`, `thalamus_coding_lease_ends_timestamp_seconds` and `thalamus_coding_mode_since_timestamp_seconds` report the mode and the lease.

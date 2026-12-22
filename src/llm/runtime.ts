@@ -12,6 +12,11 @@ import { KeyHolder, VaultKeySource } from './keys';
 import { LinkMonitor } from './links';
 import { OllamaPool, parseLanes } from './pool';
 import { emitterFromEnv, type Emitter } from './emitter';
+import { ConfigError } from '../config';
+import { Cortex, parseLanes as parseCortexLanes } from '../cortex/cortex';
+import { cortexProvider } from '../cortex/provider';
+import { parseCoderTokens, type CoderAuth } from '../cortex/openai';
+import { Batcher } from './batch';
 
 const num = (v: string | undefined, d: number): number => {
   const n = Number(v);
@@ -25,6 +30,13 @@ export interface Runtime {
   tracker: Tracker;
   holder: KeyHolder;
   links: LinkMonitor;
+  /** The Ollama lane pool, or null when one URL runs alone or Cortex runs. */
+  pool: OllamaPool | null;
+  /** The GPU pool. Absent when LLM_CORTEX_LANES is unset, and the gateway keeps its one Ollama lane. */
+  cortex?: Cortex;
+  coderAuth: CoderAuth;
+  /** The hosted batch lane. Absent when LLM_ANTHROPIC_ENABLED is off. */
+  batcher?: Batcher;
   capUsd: number;
   /** The Kafka call-record feed, or null when KAFKA_BROKERS is unset. */
   emitter: Emitter | null;
@@ -57,6 +69,21 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
       ...(pool ? { lanes: lanes.map((l) => l.name) } : {}),
     },
   };
+  // Cortex (PET-1066): a pool of lanes behind the `ollama` provider. A bad LLM_CORTEX_LANES stops startup.
+  const lanesRaw = env.LLM_CORTEX_LANES?.trim();
+  let cortex: Cortex | undefined;
+  if (lanesRaw) {
+    const idleMs = num(env.LLM_CODING_IDLE_MS, 600_000);
+    if (idleMs < 1000) throw new ConfigError('LLM_CODING_IDLE_MS must be at least 1000');
+    if (pool) console.warn('LLM_CORTEX_LANES is set, so LLM_OLLAMA_LANES is ignored; pinned lane names are Cortex lane ids');
+    cortex = new Cortex(parseCortexLanes(lanesRaw), { idleMs });
+    providers.ollama!.call = cortexProvider(cortex);
+    providers.ollama!.concurrency = cortex.lanes.length;
+    providers.ollama!.lanes = cortex.lanes.map((l) => l.id);
+  }
+  const { auth: coderAuth, skipped: coderSkipped } = parseCoderTokens(env.LLM_CODER_TOKENS);
+  if (coderSkipped) throw new ConfigError(`LLM_CODER_TOKENS has ${coderSkipped} malformed entries (each must be name=token, with a token of 24 or more characters)`);
+  if (coderAuth.tokens.size && !cortex) throw new ConfigError('LLM_CODER_TOKENS needs LLM_CORTEX_LANES');
   let source: VaultKeySource | null = null;
   if (enabled) {
     const effortRaw = env.LLM_ANTHROPIC_EFFORT || 'low';
@@ -92,13 +119,16 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   const start = () => {
     const stopKeys = source && env.LLM_VAULT_ADDR ? source.start(holder) : () => {};
     const stopLinks = links.start();
+    const stopCortex = cortex ? cortex.start() : () => {};
     const stopEmitter = emitter ? emitter.start() : () => {};
     return () => {
       stopKeys();
       stopLinks();
+      stopCortex();
       stopEmitter();
     };
   };
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, capUsd, emitter, start };
+  const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start };
   return rt;
 }

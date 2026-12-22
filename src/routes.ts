@@ -1,28 +1,63 @@
-import { timingSafeEqual } from "node:crypto";
-import type { Gateway, LinkStatus, Tracker } from "./llm";
+import { identify, type CallerAuth, type Identity } from "./callers";
+import { traceFrom, traceHeaders } from "./trace";
+import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
+import { callId, sha } from "./llm/tracker";
+import type { CallRecord } from "./llm/types";
+import type { Cortex, Override } from "./cortex/cortex";
+import type { CoderAuth } from "./cortex/openai";
+import { JOB_NAME } from "./jobs";
 
 export interface Llm {
   gateway: Gateway;
   tracker: Tracker;
   /** Bearer for POST /v1/ask. Empty refuses every request. */
   askToken: string;
+  /** Per-caller bearers (LLM_CALLER_TOKENS). A matching token fixes the audit `caller`. */
+  callers?: CallerAuth;
   capUsd: number;
+  /** The hosted batch lane, present when the hosted lanes are on. */
+  batcher?: Batcher;
   /** The latest link report, or null before the first probe. */
   links?: () => LinkStatus | null;
+  /** The GPU pool, when LLM_CORTEX_LANES is set. */
+  cortex?: Cortex;
+  coderAuth?: CoderAuth;
 }
 
-const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx"]);
+const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema"]);
 const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
-function bearerOk(req: Request, expected: string): boolean {
-  const got = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!expected || got.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(got), Buffer.from(expected));
+/**
+ * Resolve the bearer to an identity, or answer 401. A per-caller token fixes the caller: a body `caller`
+ * that names another one is a 403, and an omitted one takes the token's. The legacy shared token trusts the body.
+ */
+function authenticate(req: Request, llm: Llm): Identity | null {
+  return identify(req, llm.callers, llm.askToken);
+}
+
+function callerFor(id: Identity, bodyCaller: unknown, callers?: CallerAuth): { caller: string } | { error: Response } {
+  if (id.kind === "legacy") {
+    // A name that has its own token is reachable only with that token, so the shared token cannot borrow it.
+    if (typeof bodyCaller === "string" && callers?.entries.some((e) => e.caller === bodyCaller)) return { error: Response.json({ error: "this caller has its own token" }, { status: 403 }) };
+    return typeof bodyCaller === "string" && CALLER.test(bodyCaller) ? { caller: bodyCaller } : { error: Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 }) };
+  }
+  if (bodyCaller !== undefined && bodyCaller !== id.caller) return { error: Response.json({ error: "caller does not match the token" }, { status: 403 }) };
+  return { caller: id.caller };
+}
+
+
+/** Validates the fields both routes share: `job`, `idempotent` and an object `jsonSchema`. Returns an error response or null. */
+function jobFields(b: Record<string, unknown>, schema: boolean): Response | null {
+  if (b.job !== undefined && (typeof b.job !== "string" || !JOB_NAME.test(b.job))) return Response.json({ error: "job must be a class name such as cortex/fast" }, { status: 400 });
+  if (b.idempotent !== undefined && typeof b.idempotent !== "boolean") return Response.json({ error: "idempotent must be true or false" }, { status: 400 });
+  if (schema && b.jsonSchema !== undefined && (!b.jsonSchema || typeof b.jsonSchema !== "object" || Array.isArray(b.jsonSchema) || JSON.stringify(b.jsonSchema).length > 20_000)) return Response.json({ error: "jsonSchema must be an object under 20 KB" }, { status: 400 });
+  return null;
 }
 
 /** POST /v1/ask. Unknown fields are refused. The reply carries the audit record, not only the text. */
 export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
-  if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
   let b: Record<string, unknown>;
   try {
     b = (await req.json()) as Record<string, unknown>;
@@ -32,7 +67,8 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
   const unknown = Object.keys(b).filter((k) => !FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
-  if (typeof b.caller !== "string" || !CALLER.test(b.caller)) return Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 });
+  const who = callerFor(id, b.caller, llm.callers);
+  if ("error" in who) return who.error;
   if (b.provider !== "ollama" && b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be ollama, haiku, sonnet or opus" }, { status: 400 });
   if (typeof b.prompt !== "string" || !b.prompt || b.prompt.length > 20_000) return Response.json({ error: "prompt must be 1-20000 chars" }, { status: 400 });
   if (b.system !== undefined && (typeof b.system !== "string" || b.system.length > 8_000)) return Response.json({ error: "system must be a string under 8000 chars" }, { status: 400 });
@@ -42,21 +78,27 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (!num(b.maxTokens, 1, 2048)) return Response.json({ error: "maxTokens must be 1-2048" }, { status: 400 });
   if (b.lane !== undefined && (typeof b.lane !== "string" || !/^[\w.-]{1,40}$/.test(b.lane))) return Response.json({ error: "lane must match [A-Za-z0-9_.-], 1-40 chars" }, { status: 400 });
   if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
+  const bad = jobFields(b, true);
+  if (bad) return bad;
   const r = await llm.gateway.ask({
-    caller: b.caller,
+    caller: who.caller,
     provider: b.provider,
+    job: b.job as string | undefined,
+    idempotent: b.idempotent as boolean | undefined,
+    jsonSchema: b.jsonSchema as Record<string, unknown> | undefined,
     prompt: b.prompt,
     lane: b.lane as string | undefined,
     numCtx: b.numCtx as number | undefined,
     system: b.system as string | undefined,
     requestId: b.requestId as string | undefined,
+    traceId: traceFrom(req),
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
   });
-  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502 });
+  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502, headers: traceHeaders(r.record.traceId) });
 }
 
-const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens"]);
+const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent"]);
 const CHAT_MAX_BYTES = 200_000;
 
 /**
@@ -64,7 +106,8 @@ const CHAT_MAX_BYTES = 200_000;
  * The caller never picks the model, and a request over 200 KB or with more than 200 messages is refused.
  */
 export async function handleChat(req: Request, llm: Llm): Promise<Response> {
-  if (!bearerOk(req, llm.askToken)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
   const raw = await req.text();
   if (Buffer.byteLength(raw) > CHAT_MAX_BYTES) return Response.json({ error: "body over 200 KB" }, { status: 413 });
   let b: Record<string, unknown>;
@@ -76,28 +119,161 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
   const unknown = Object.keys(b).filter((k) => !CHAT_FIELDS.has(k));
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
-  if (typeof b.caller !== "string" || !CALLER.test(b.caller)) return Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 });
+  const who = callerFor(id, b.caller, llm.callers);
+  if ("error" in who) return who.error;
   const objs = (v: unknown, max: number) => Array.isArray(v) && v.length <= max && v.every((x) => x && typeof x === "object" && !Array.isArray(x));
   if (!objs(b.messages, 200) || (b.messages as unknown[]).length === 0) return Response.json({ error: "messages must be 1-200 objects" }, { status: 400 });
   if (b.tools !== undefined && !objs(b.tools, 50)) return Response.json({ error: "tools must be up to 50 objects" }, { status: 400 });
-  if (b.format !== undefined && b.format !== "json") return Response.json({ error: "format must be json" }, { status: 400 });
+  // `format` is the word json or a JSON schema object, which Ollama enforces (Pulse skills use it).
+  const schemaOk = b.format && typeof b.format === "object" && !Array.isArray(b.format) && JSON.stringify(b.format).length <= 20_000;
+  if (b.format !== undefined && b.format !== "json" && !schemaOk) return Response.json({ error: "format must be json or a JSON schema object under 20 KB" }, { status: 400 });
+  const badJob = jobFields(b, false);
+  if (badJob) return badJob;
   if (b.requestId !== undefined && (typeof b.requestId !== "string" || b.requestId.length > 100)) return Response.json({ error: "requestId must be a string under 100 chars" }, { status: 400 });
   const num = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
   if (!num(b.priority, 0, 9)) return Response.json({ error: "priority must be 0-9" }, { status: 400 });
   if (!num(b.maxTokens, 1, 4096)) return Response.json({ error: "maxTokens must be 1-4096" }, { status: 400 });
   if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
   const r = await llm.gateway.ask({
-    caller: b.caller,
+    caller: who.caller,
     provider: "ollama",
+    job: b.job as string | undefined,
+    idempotent: b.idempotent as boolean | undefined,
     prompt: "",
     requestId: b.requestId as string | undefined,
+    traceId: traceFrom(req),
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
-    chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | undefined, numCtx: b.numCtx as number | undefined },
+    chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | Record<string, unknown> | undefined, numCtx: b.numCtx as number | undefined },
   });
   const m = r.message as { tool_calls?: unknown } | undefined;
   return Response.json(
     { ok: r.ok, text: r.text, toolCalls: m?.tool_calls ?? [], doneReason: r.doneReason ?? null, tokensIn: r.record.tokensIn, tokensOut: r.record.tokensOut, record: r.record },
-    { status: r.ok ? 200 : 502 },
+    { status: r.ok ? 200 : 502, headers: traceHeaders(r.record.traceId) },
   );
+}
+
+/** POST /v1/mode. Force the pool into `coding` or `normal` for 1-480 minutes, or hand it back with `auto`. Same bearer as /v1/ask. */
+export async function handleMode(req: Request, llm: Llm): Promise<Response> {
+  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  let b: Record<string, unknown>;
+  try {
+    b = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "body must be JSON" }, { status: 400 });
+  }
+  const unknown = Object.keys(b ?? {}).filter((k) => k !== "mode" && k !== "minutes");
+  if (!b || typeof b !== "object" || Array.isArray(b) || unknown.length) return Response.json({ error: unknown.length ? `unknown field: ${unknown[0]}` : "body must be an object" }, { status: 400 });
+  if (b.mode !== "coding" && b.mode !== "normal" && b.mode !== "auto") return Response.json({ error: "mode must be coding, normal or auto" }, { status: 400 });
+  if (b.minutes !== undefined && !(Number.isInteger(b.minutes) && (b.minutes as number) >= 1 && (b.minutes as number) <= 480)) return Response.json({ error: "minutes must be 1-480" }, { status: 400 });
+  llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
+  return Response.json(llm.cortex!.status());
+}
+
+/**
+ * POST /v1/batch submits up to 100 requests to the Message Batches API at half price. GET /v1/batch/<id> returns the
+ * status, and the texts once the batch has ended (then once only: the cost is recorded on that read). After a gateway
+ * restart, add `?caller=<name>&provider=<haiku|sonnet|opus>` so the read still records its cost.
+ */
+export async function handleBatch(req: Request, llm: Llm, pathname: string): Promise<Response> {
+  const id0 = authenticate(req, llm);
+  if (!id0) return Response.json({ error: "unauthorized" }, { status: 401 });
+  if (!llm.batcher) return Response.json({ error: "the hosted lanes are off" }, { status: 404 });
+  if (req.method === "GET" && pathname.startsWith("/v1/batch/")) {
+    let id = "";
+    try {
+      id = decodeURIComponent(pathname.slice("/v1/batch/".length));
+    } catch {
+      return Response.json({ error: "bad batch id" }, { status: 400 });
+    }
+    if (!/^[\w.-]{1,100}$/.test(id)) return Response.json({ error: "bad batch id" }, { status: 400 });
+    const q = new URL(req.url).searchParams;
+    const caller = id0.kind === "caller" ? id0.caller : q.get("caller");
+    const provider = q.get("provider");
+    const hint = caller && CALLER.test(caller) && (provider === "haiku" || provider === "sonnet" || provider === "opus") ? { caller, provider: provider as "haiku" | "sonnet" | "opus" } : undefined;
+    const r = await llm.batcher.fetch(id, hint);
+    return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 200 : r.status });
+  }
+  if (req.method !== "POST" || pathname !== "/v1/batch") return Response.json({ error: "not found" }, { status: 404 });
+  const raw = await req.text();
+  if (Buffer.byteLength(raw) > 1_000_000) return Response.json({ error: "body over 1 MB" }, { status: 413 });
+  let b: Record<string, unknown>;
+  try {
+    b = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "body must be JSON" }, { status: 400 });
+  }
+  if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
+  const unknown = Object.keys(b).filter((k) => k !== "caller" && k !== "provider" && k !== "requests");
+  if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
+  const who = callerFor(id0, b.caller, llm.callers);
+  if ("error" in who) return who.error;
+  if (b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be haiku, sonnet or opus" }, { status: 400 });
+  if (!Array.isArray(b.requests) || b.requests.length < 1 || b.requests.length > 100) return Response.json({ error: "requests must be 1-100 objects" }, { status: 400 });
+  const items = [] as Array<{ id: string; prompt: string; system?: string; maxTokens?: number }>;
+  for (const r of b.requests as Array<Record<string, unknown>>) {
+    if (!r || typeof r !== "object") return Response.json({ error: "each request must be an object" }, { status: 400 });
+    const bad = Object.keys(r).find((k) => !["id", "prompt", "system", "maxTokens"].includes(k));
+    if (bad) return Response.json({ error: `unknown request field: ${bad}` }, { status: 400 });
+    if (typeof r.id !== "string" || !/^[\w-]{1,64}$/.test(r.id)) return Response.json({ error: "request id must match [A-Za-z0-9_-], 1-64 chars" }, { status: 400 });
+    if (typeof r.prompt !== "string" || !r.prompt || r.prompt.length > 20_000) return Response.json({ error: "prompt must be 1-20000 chars" }, { status: 400 });
+    if (r.system !== undefined && (typeof r.system !== "string" || r.system.length > 8_000)) return Response.json({ error: "system must be a string under 8000 chars" }, { status: 400 });
+    if (r.maxTokens !== undefined && (!Number.isInteger(r.maxTokens) || (r.maxTokens as number) < 1 || (r.maxTokens as number) > 4096)) return Response.json({ error: "maxTokens must be 1-4096" }, { status: 400 });
+    items.push({ id: r.id, prompt: r.prompt, system: r.system as string | undefined, maxTokens: r.maxTokens as number | undefined });
+  }
+  const r = await llm.batcher.submit(who.caller, b.provider, items);
+  return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 202 : r.status });
+}
+
+const RECORD_FIELDS = new Set(["caller", "model", "effort", "seconds", "result", "requestId"]);
+
+/**
+ * POST /v1/record (PET-1214). Records one model call that Thalamus did not run, such as a Codex review on 248,
+ * so the monitoring that reads Thalamus sees it. It writes the call tracker and runs no model. The record
+ * carries no text, no tokens and no cost, and provider `codex` is outside the hosted cap.
+ */
+export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const raw = await req.text();
+  if (Buffer.byteLength(raw) > 4_096) return Response.json({ error: "body over 4 KB" }, { status: 413 });
+  let b: Record<string, unknown>;
+  try {
+    b = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: "body must be JSON" }, { status: 400 });
+  }
+  if (!b || typeof b !== "object" || Array.isArray(b)) return Response.json({ error: "body must be an object" }, { status: 400 });
+  const unknown = Object.keys(b).filter((k) => !RECORD_FIELDS.has(k));
+  if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
+  // A per-caller token fixes the caller, as on /v1/ask: a body that names another one is a 403.
+  const who = callerFor(id, b.caller, llm.callers);
+  if ("error" in who) return who.error;
+  if (typeof b.model !== "string" || !/^[\w.-]{1,60}$/.test(b.model)) return Response.json({ error: "model must match [A-Za-z0-9_.-], 1-60 chars" }, { status: 400 });
+  if (b.effort !== "low" && b.effort !== "medium" && b.effort !== "high") return Response.json({ error: "effort must be low, medium or high" }, { status: 400 });
+  if (typeof b.seconds !== "number" || !Number.isFinite(b.seconds) || b.seconds < 0 || b.seconds > 7200) return Response.json({ error: "seconds must be 0-7200" }, { status: 400 });
+  if (b.result !== "ok" && b.result !== "error" && b.result !== "timeout" && b.result !== "rate_limited") return Response.json({ error: "result must be ok, error, timeout or rate_limited" }, { status: 400 });
+  if (typeof b.requestId !== "string" || !b.requestId || b.requestId.length > 100) return Response.json({ error: "requestId must be a string of 1-100 chars" }, { status: 400 });
+  const r: CallRecord = {
+    // The id carries the provider, so a hosted call that reuses this caller and request id is never dropped as a replay.
+    id: callId(`codex:${who.caller}`, b.requestId),
+    at: new Date().toISOString(),
+    caller: who.caller,
+    provider: "codex",
+    model: `${b.model}:${b.effort}`,
+    promptHash: sha("external"),
+    responseHash: sha("external"),
+    promptChars: 0,
+    responseChars: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    costUsd: 0,
+    queueMs: 0,
+    latencyMs: Math.round(b.seconds * 1000),
+    // A rate-limited run is an error to the tracker; the reason rides in `error`.
+    result: b.result === "rate_limited" ? "error" : b.result,
+    ...(b.result === "rate_limited" ? { error: "rate_limited" } : {}),
+  };
+  const fresh = llm.tracker.record(r);
+  return Response.json({ ok: true, id: r.id, duplicate: !fresh }, { status: fresh ? 201 : 200 });
 }

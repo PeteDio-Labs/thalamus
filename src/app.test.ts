@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createApp } from "./app";
+import { createApp, keyVersion } from "./app";
 import { Gateway, Tracker } from "./llm";
 import { createVerifier } from "./auth";
 import { ConfigError, loadConfig } from "./config";
@@ -42,6 +42,21 @@ describe("config fails closed", () => {
   });
   test("a bad PORT throws instead of defaulting", () => {
     expect(() => loadConfig({ ...good, PORT: "abc" })).toThrow(ConfigError);
+  });
+});
+
+describe("/health key version", () => {
+  test("reports the version the deploy passed, never a value", async () => {
+    const res = await call(createApp({ verifier, checks: { db: async () => true }, info: { ask_token_version: keyVersion("3") } }), "/health");
+    expect(await res.json()).toMatchObject({ ask_token_version: 3, ok: true, db: true, emitter: { enabled: false } });
+  });
+  test("reports null when the deploy passed none, and a down check still answers 503", async () => {
+    const res = await call(createApp({ verifier, checks: { db: async () => false }, info: { ask_token_version: keyVersion(undefined) } }), "/health");
+    expect(res.status).toBe(503);
+    expect((await res.json()).ask_token_version).toBeNull();
+  });
+  test("keyVersion takes only a positive integer", () => {
+    expect([keyVersion("12"), keyVersion(" 7 "), keyVersion("0"), keyVersion("abc"), keyVersion("1.5"), keyVersion("")]).toEqual([12, 7, null, null, null, null]);
   });
 });
 
@@ -176,6 +191,45 @@ describe("llm routes", () => {
     expect(((await c.json()) as { examined: number }).examined).toBe(1);
     const u = await call(app, "/api/llm/usage", await token());
     expect(u.status).toBe(200);
+  });
+  const rec = (app: ReturnType<typeof createApp>, body: unknown, auth = "Bearer tok") =>
+    app(new Request("http://x/v1/record", { method: "POST", headers: { authorization: auth }, body: JSON.stringify(body) }));
+  const goodRec = { caller: "codex-review", model: "gpt-5-codex", effort: "high", seconds: 142.6, result: "ok", requestId: "iac-995-abc" };
+  test("record refuses a wrong bearer, unknown fields and bad values", async () => {
+    expect((await rec(mk(), goodRec, "Bearer no")).status).toBe(401);
+    expect((await rec(mk(), { ...goodRec, text: "findings" })).status).toBe(400);
+    expect((await rec(mk(), { ...goodRec, effort: "max" })).status).toBe(400);
+    expect((await rec(mk(), { ...goodRec, seconds: -1 })).status).toBe(400);
+    expect((await rec(mk(), { ...goodRec, result: "weird" })).status).toBe(400);
+    expect((await rec(mk(), { ...goodRec, requestId: undefined })).status).toBe(400);
+  });
+  test("record writes one codex call with no text, tokens or cost, and a replay is a duplicate", async () => {
+    const app = mk();
+    const a = await rec(app, goodRec);
+    expect(a.status).toBe(201);
+    const again = await rec(app, goodRec);
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { duplicate: boolean }).duplicate).toBe(true);
+    const c = (await (await call(app, "/api/llm/calls", await token())).json()) as { calls: Array<Record<string, unknown>> };
+    expect(c.calls).toHaveLength(1);
+    expect(c.calls[0]).toMatchObject({ provider: "codex", model: "gpt-5-codex:high", latencyMs: 142600, costUsd: 0, tokensIn: 0, result: "ok" });
+  });
+  test("record refuses a body over 4 KB", async () => {
+    expect((await rec(mk(), { ...goodRec, requestId: "x".repeat(5000) })).status).toBe(413);
+  });
+  test("a record never collides with a hosted call that reuses the caller and request id", async () => {
+    const app = mk();
+    await rec(app, goodRec);
+    const r = await ask(app, { caller: goodRec.caller, provider: "ollama", prompt: "p", requestId: goodRec.requestId });
+    expect(r.status).toBe(200);
+    const c = (await (await call(app, "/api/llm/calls", await token())).json()) as { calls: unknown[] };
+    expect(c.calls).toHaveLength(2);
+  });
+  test("a rate-limited run records as an error with its reason", async () => {
+    const app = mk();
+    await rec(app, { ...goodRec, result: "rate_limited" });
+    const c = (await (await call(app, "/api/llm/calls", await token())).json()) as { calls: Array<Record<string, unknown>> };
+    expect(c.calls[0]).toMatchObject({ result: "error", error: "rate_limited" });
   });
   const chat = (app: ReturnType<typeof createApp>, body: unknown, auth = "Bearer tok") =>
     app(new Request("http://x/v1/chat", { method: "POST", headers: { authorization: auth }, body: JSON.stringify(body) }));
