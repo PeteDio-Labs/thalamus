@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { judge, propose, quoteProblem, type Ask } from "./check";
 import { gatewayAsk } from "./gateway-ask";
-import { PACK_CHARS, PACK_CHUNKS, pack, prometheus, recall, split } from "./pack";
+import { PACK_CHARS, PACK_CHUNKS, pack, prometheus, recall, recallMode, split } from "./pack";
 
 const chunks = [{ id: "C1", ref: "recall:vault:Systems/backups.md", text: "The nightly backup job runs on pve03\nand skips guest 223 since November." }];
 const claim = { text: "Backups skip guest 223", chunk: "C1", quote: "runs on pve03 and skips guest 223" };
@@ -30,6 +30,11 @@ describe("pack", () => {
     const big = pack([{ ref: "big", text: "y".repeat(40_000) }]);
     expect(big.chunks.reduce((n, c) => n + c.text.length, 0)).toBeLessThanOrEqual(PACK_CHARS);
     expect(big.dropped).toBeGreaterThan(0);
+  });
+
+  test("asks Recall by meaning, and by both for an exact key or path", () => {
+    expect(recallMode("why do the nightly backups fail")).toBe("meaning");
+    for (const q of ["what is PET-1268", "read Systems/search.md", "vzdump_log errors", "did #29 merge"]) expect(recallMode(q)).toBe("hybrid");
   });
 
   test("a failed or empty read is an error", async () => {
