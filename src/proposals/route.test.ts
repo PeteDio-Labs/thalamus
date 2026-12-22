@@ -49,5 +49,6 @@ describe("proposal route", () => {
     expect(() => loadProposals({ LLM_PROPOSAL_TOKENS: env.LLM_PROPOSAL_TOKENS })).toThrow("SEARCH_URL");
     expect(() => loadProposals({ ...env, LLM_ASK_TOKEN: token })).toThrow("ask token");
     expect(() => loadProposals({ ...env, LLM_CALLER_TOKENS: `reflex=${token}` })).toThrow("ask token");
+    expect(() => loadProposals({ ...env, LLM_DOOR_TOKENS: `mcp=${token}` })).toThrow("ask token");
   });
 });
