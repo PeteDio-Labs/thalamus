@@ -1,0 +1,40 @@
+import { describe, expect, test } from "bun:test";
+import type { Result } from "./check";
+import { toIntents } from "./file";
+
+const claim = { text: "Monitor <b> is down", chunk: "C1", quote: 'status "down" since 06:03' };
+const item = { name: "Look\n::at it", body: "<script>x</script>", claims: [1] };
+const result: Result = {
+  draft: { title: "t", summary: "s", risk: "r", rollback: "b", claims: [claim], items: [item] },
+  verdicts: [{ claim, passed: true, why: "" }],
+  items: [item],
+  held: [],
+  passed: true,
+};
+
+describe("filer", () => {
+  test("builds an epic and one create per passed ticket, with model text escaped", () => {
+    const out = toIntents(result, new Date("2026-12-22T18:30:00.123Z"));
+    expect(out.map((i) => [i.op, i.id.endsWith("-0") || i.id.endsWith("-1"), i.created])).toEqual([
+      ["create", true, "2026-12-22T18:30:00Z"],
+      ["create", true, "2026-12-22T18:30:00Z"],
+    ]);
+    expect(out[1]!.name).toBe("GPU draft: Look ::at it");
+    expect(out[1]!.fields.description_html).not.toContain("<script>");
+    expect(out[1]!.fields.description_html).toContain("&lt;b&gt; is down");
+  });
+
+  test("the same proposal gives the same ids", () => {
+    expect(toIntents(result, new Date(0))[0]!.id).toBe(toIntents(result, new Date())[0]!.id);
+  });
+
+  test("refuses text shaped like a secret", () => {
+    const leaked = { ...result, items: [{ ...item, body: "password: hunter2hunter2" }] };
+    expect(() => toIntents(leaked, new Date())).toThrow("secret");
+  });
+
+  test("files nothing when nothing passed or the draft floods", () => {
+    expect(() => toIntents({ ...result, items: [], passed: false }, new Date())).toThrow("nothing to file");
+    expect(() => toIntents({ ...result, items: Array(7).fill(item) }, new Date())).toThrow("at most 6");
+  });
+});
