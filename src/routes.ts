@@ -153,6 +153,12 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   );
 }
 
+/** GET /v1/cortex. The pool's status for a service caller (the lab MCP's cortex_status). Same bearer and body as the Access route. */
+export function handleCortexStatus(req: Request, llm: Llm): Response {
+  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  return Response.json(llm.cortex!.status());
+}
+
 /** POST /v1/mode. Force the pool into `coding` or `normal` for 1-480 minutes, or hand it back with `auto`. Same bearer as /v1/ask. */
 export async function handleMode(req: Request, llm: Llm): Promise<Response> {
   if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });

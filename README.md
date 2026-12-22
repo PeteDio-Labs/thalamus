@@ -101,6 +101,7 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 |---|---|---|
 | `POST /v1/chat/completions` | bearer from `LLM_CODER_TOKENS` | OpenAI-shaped, with streaming and tool calls, for Qwen Code and similar CLIs. The lane's own OpenAI endpoint serves it. The caller cannot pick the model or lane. The body is capped at 2 MB, with two requests in flight. Each call writes one audit record with its lane, model and tokens. |
 | `POST /v1/mode` | bearer `LLM_ASK_TOKEN` | Force `coding` or `normal` for 1 to 480 minutes, or send `auto`. |
+| `GET /v1/cortex` | same bearers as `/v1/ask` | The same status body as `/api/llm/cortex`, for a service caller such as the lab MCP (`PET-1077`). |
 | `GET /api/llm/cortex` | Access JWT | Mode, lease end, override, and each lane's health. |
 
 | Variable | Default | Effect |
