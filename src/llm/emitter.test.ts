@@ -13,7 +13,7 @@ const fake = (fail = false): Sink & { sent: Array<{ topic: string; n: number }>;
     sent: [] as Array<{ topic: string; n: number }>,
     values: [] as string[],
     async send(topic: string, m: Array<{ key: string; value: string }>) {
-      if (fail) throw new Error('broker down');
+      if (fail) throw new Error('connect ECONNREFUSED 192.168.50.254:9092');
       f.sent.push({ topic, n: m.length });
       for (const x of m) f.values.push(x.value);
     },
@@ -54,7 +54,8 @@ describe('Emitter', () => {
     e.emit(rec(1));
     e.emit(rec(2));
     await e.flush();
-    expect(e.stats()).toMatchObject({ droppedFailed: 2, sent: 0, lastError: 'broker down' });
+    expect(e.stats()).toMatchObject({ droppedFailed: 2, sent: 0, lastError: 'send_failed' });
+    expect(JSON.stringify(e.stats())).not.toContain('192.168');
     expect(lines.length).toBe(1);
     expect(lines[0]).toContain('dropped 2');
   });

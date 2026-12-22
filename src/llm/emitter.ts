@@ -35,6 +35,7 @@ export interface EmitterStats {
   droppedFull: number;
   /** Dropped because a send failed. */
   droppedFailed: number;
+  /** A fixed code (`send_failed`, `emit_failed`), never the broker's error text, which can hold a host and port. */
   lastError: string | null;
 }
 
@@ -85,9 +86,9 @@ export class Emitter {
         this.buf.splice(0, over);
         this.droppedFull += over;
       }
-    } catch (e) {
+    } catch {
       this.droppedFailed++;
-      this.lastError = e instanceof Error ? e.message.slice(0, 120) : 'emit failed';
+      this.lastError = 'emit_failed';
     }
   }
 
@@ -101,9 +102,9 @@ export class Emitter {
         try {
           await this.opts.sink.send(this.topic, batch);
           this.sent += batch.length;
-        } catch (e) {
+        } catch {
           this.droppedFailed += batch.length;
-          this.lastError = e instanceof Error ? e.message.slice(0, 120) : 'send failed';
+          this.lastError = 'send_failed';
           break;
         }
       }
