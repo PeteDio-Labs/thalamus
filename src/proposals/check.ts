@@ -87,11 +87,16 @@ export function readDraft(text: string): Draft {
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
+/** A claim that guesses. The judge passed one on the first real run, so code refuses it. Lower case only: "May" is a month. */
+const HEDGE = /\b(may|might|could|likely|possibly|probably|appears to|seems to)\b/;
+
 /** The check that needs no model. Returns the failure, or null when the quote is really there. */
 export function quoteProblem(claim: Claim, chunks: Chunk[]): string | null {
   const c = chunks.find((x) => x.id === claim.chunk);
   if (!c) return "cites a source that is not in the pack";
   const q = squash(claim.quote);
+  const hedge = HEDGE.exec(claim.text)?.[0];
+  if (hedge && !q.includes(hedge)) return `the claim guesses ("${hedge}") where its quote does not`;
   if (q.length < MIN_QUOTE) return "quote is too short to prove anything";
   return squash(c.text).includes(q) ? null : "quote is not in the source";
 }
