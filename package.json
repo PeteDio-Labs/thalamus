@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",
+    "propose": "bun src/proposals/cli.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src/",
     "test": "bun test",

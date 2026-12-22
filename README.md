@@ -72,6 +72,22 @@ ComfyUI speaks its own graph API, not `POST /v1/images/generations`, so the imag
 
 Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports whether ComfyUI answers. One image runs at a time, and a second request gets 429. The deadline is 240 s, and a timed-out job is interrupted and dropped from ComfyUI's queue. The model, the workflow and the checkpoint wait on PET-1209's GPU test on Otto, and nothing here has run against a real ComfyUI.
 
+### Change proposals (`src/proposals/`, `CHG-0031`)
+
+`bun run propose` drafts a change proposal on one GPU and fact-checks it on another. It files nothing.
+
+1. The packer cuts sources into at most 8 chunks of 1,800 characters. Sources are Recall hits (`--query`), Prometheus queries (`--prom`, a live read) and files (`--file`).
+2. The draft lane writes JSON. Each claim cites a chunk and quotes it.
+3. Code checks that the quote is in the chunk. The check lane then judges the claim. A judge failure fails the claim.
+4. A ticket is kept only when every claim it cites passed and the check lane accepts the ticket text. The title, summary, risk and rollback text is not checked. A judge that ran the drafting model fails the claim.
+
+```bash
+LLM_URL=http://127.0.0.1:3100 LLM_CALLER_TOKEN=... SEARCH_URL=http://192.168.50.12:8526 SEARCH_TOKEN=... \
+  bun run propose -- --goal "Cut alert noise from the backup job" --out proposal.json
+```
+
+`LLM_CALLER_TOKEN` is a `proposals=` entry in `LLM_CALLER_TOKENS`. `PROMETHEUS_URL` is needed with `--prom`. `--draft-lane` defaults to `laptop` and `--check-lane` to `3060ti`, and the two must differ. The command exits 1 when no ticket survives.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LLM_OLLAMA_URL`, `LLM_OLLAMA_MODEL` | `http://192.168.50.246:11434`, `qwen3:8b` | The local lane. |
