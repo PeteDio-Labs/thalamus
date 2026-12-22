@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { Emitter, emitterFromEnv, toMessage, type Sink } from './emitter';
+import { Emitter, emitterFromEnv, saslFromEnv, toMessage, type Sink } from './emitter';
 import { Tracker } from './tracker';
 import type { CallRecord } from './types';
 
@@ -87,5 +87,15 @@ describe('emitterFromEnv', () => {
   test('with KAFKA_BROKERS unset or blank the feed is off', async () => {
     expect(await emitterFromEnv({})).toBeNull();
     expect(await emitterFromEnv({ KAFKA_BROKERS: ' , ' })).toBeNull();
+  });
+});
+
+describe('saslFromEnv', () => {
+  test('both set logs in, both unset does not, one alone is incomplete and turns the feed off', async () => {
+    expect(saslFromEnv({ KAFKA_SASL_USERNAME: 'thalamus', KAFKA_SASL_PASSWORD: 'x' })).toEqual({ mechanism: 'scram-sha-512', username: 'thalamus', password: 'x' });
+    expect(saslFromEnv({})).toBeNull();
+    expect(saslFromEnv({ KAFKA_SASL_USERNAME: 'thalamus' })).toBe('incomplete');
+    expect(saslFromEnv({ KAFKA_SASL_PASSWORD: 'x' })).toBe('incomplete');
+    expect(await emitterFromEnv({ KAFKA_BROKERS: 'h:1', KAFKA_SASL_PASSWORD: 'x' })).toBeNull();
   });
 });

@@ -146,14 +146,31 @@ export class Emitter {
 export const DISABLED: EmitterStats = { enabled: false, topic: null, buffered: 0, sent: 0, droppedFull: 0, droppedFailed: 0, lastError: null };
 
 /**
+ * The SASL login for a broker that asks for one. Both values set turns it on and both unset leaves it off.
+ * One without the other turns the feed off, because a half-set login would drop every record in silence.
+ */
+export function saslFromEnv(env: NodeJS.ProcessEnv): { mechanism: 'scram-sha-512'; username: string; password: string } | null | 'incomplete' {
+  const username = (env.KAFKA_SASL_USERNAME ?? '').trim();
+  const password = (env.KAFKA_SASL_PASSWORD ?? '').trim();
+  if (!username && !password) return null;
+  if (!username || !password) return 'incomplete';
+  return { mechanism: 'scram-sha-512', username, password };
+}
+
+/**
  * Builds the emitter from the environment. With KAFKA_BROKERS unset it returns null and nothing is emitted:
  * the feed is off, not half on. kafkajs loads only here, so a service with the feed off never reads it.
  */
 export async function emitterFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<Emitter | null> {
   const brokers = (env.KAFKA_BROKERS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   if (!brokers.length) return null;
+  const sasl = saslFromEnv(env);
+  if (sasl === 'incomplete') {
+    console.error('kafka emitter: KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD go together; the feed is off');
+    return null;
+  }
   const { Kafka, logLevel } = await import('kafkajs');
-  const producer = new Kafka({ clientId: 'thalamus', brokers, logLevel: logLevel.NOTHING, retry: { retries: 1 }, connectionTimeout: 3000, requestTimeout: 5000 }).producer({ allowAutoTopicCreation: false });
+  const producer = new Kafka({ clientId: 'thalamus', brokers, ...(sasl ? { sasl } : {}), logLevel: logLevel.NOTHING, retry: { retries: 1 }, connectionTimeout: 3000, requestTimeout: 5000 }).producer({ allowAutoTopicCreation: false });
   let connected = false;
   const sink: Sink = {
     async send(topic, messages) {
