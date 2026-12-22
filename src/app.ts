@@ -1,7 +1,7 @@
 import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
 import { JOB_CLASSES } from "./jobs";
-import { handleAsk, handleBatch, handleChat, handleMode, handleRecord, type Llm } from "./routes";
+import { handleAsk, handleBatch, handleChat, handleCortexStatus, handleMode, handleRecord, type Llm } from "./routes";
 import { handleCompletions } from "./cortex/openai";
 import { handleDoor, type Doors } from "./doors";
 
@@ -77,6 +77,7 @@ export function createApp({ verifier, checks = {}, info = {}, llm, doors, fetchI
     // The coding door (Cortex): OpenAI-shaped, with its own per-caller bearer, for Qwen Code and similar CLIs.
     if (llm?.cortex && llm.coderAuth && pathname === "/v1/chat/completions" && req.method === "POST") return handleCompletions(req, llm.cortex, llm.tracker, llm.coderAuth, fetchImpl, coderIdleMs, coderTotalMs);
     if (llm?.cortex && pathname === "/v1/mode" && req.method === "POST") return handleMode(req, llm);
+    if (llm?.cortex && pathname === "/v1/cortex" && req.method === "GET") return handleCortexStatus(req, llm);
 
     // Everything else needs a verified Cloudflare Access JWT.
     try {

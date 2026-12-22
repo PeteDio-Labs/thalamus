@@ -402,3 +402,23 @@ describe("/v1/mode", () => {
     expect((await post({ mode: "coding", minutes: 9999 })).status).toBe(400);
   });
 });
+
+describe("GET /v1/cortex", () => {
+  const verifier = { verify: async () => ({}) } as never;
+  function get(token: string) {
+    const { cx } = pool();
+    const tracker = new Tracker({ line: () => {} });
+    const llm = { gateway: new Gateway({ providers: {}, tracker, hostedMonthlyCapUsd: 1 }), tracker, askToken: "ask-token-ask-token-ask-token", capUsd: 1, cortex: cx };
+    return createApp({ verifier, llm })(new Request("http://x/v1/cortex", { headers: { authorization: `Bearer ${token}` } }));
+  }
+  test("returns the pool status to a bearer caller", async () => {
+    const r = await get("ask-token-ask-token-ask-token");
+    expect(r.status).toBe(200);
+    const b = (await r.json()) as { mode: string; lanes: unknown[] };
+    expect(b.mode).toBe("normal");
+    expect(b.lanes.length).toBeGreaterThan(0);
+  });
+  test("refuses a wrong bearer", async () => {
+    expect((await get("nope")).status).toBe(401);
+  });
+});
