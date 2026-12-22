@@ -10,6 +10,8 @@ export interface UpstreamOptions {
   timeoutMs: number;
   /** Requests running at once. Extra requests get 429, never a queue, because a GPU job can run for minutes. */
   maxInflight: number;
+  /** Sent as a bearer to the lane when set (the ComfyUI shim requires one). Never logged. */
+  token?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -50,7 +52,7 @@ export class Upstream {
       let res: Response;
       let text: string;
       try {
-        res = await (this.o.fetchImpl ?? fetch)(`${this.o.url.replace(/\/$/, '')}${path}`, { method: 'POST', redirect: 'error', signal, ...init });
+        res = await (this.o.fetchImpl ?? fetch)(`${this.o.url.replace(/\/$/, '')}${path}`, { method: 'POST', redirect: 'error', signal, ...init, headers: { ...init.headers, ...(this.o.token ? { authorization: `Bearer ${this.o.token}` } : {}) } });
         text = await res.text();
       } catch (e) {
         return fail(502, 'the lane did not answer', `${neverSent(e) ? 'lane unreachable: ' : ''}${((signal.reason instanceof Error ? signal.reason : e) as Error).message.slice(0, 160)}`);

@@ -288,6 +288,22 @@ describe('whisper', () => {
   });
 });
 
+describe('upstream bearer', () => {
+  test('LLM_IMAGE_TOKEN and LLM_WHISPER_TOKEN reach the lane as a bearer, and unset sends none', async () => {
+    const { tracker } = mk();
+    const seen: Array<string | undefined> = [];
+    const f = (async (_u: string, init: RequestInit) => ((seen.push((init.headers as Record<string, string>).authorization)), new Response(json({ data: [{ b64_json: 'AA' }], text: '' }), { headers: { 'content-type': 'application/json' } }))) as unknown as typeof fetch;
+    const withTok = loadDoors(env({ LLM_IMAGE_URL: 'http://img:9', LLM_IMAGE_TOKEN: 'shim-secret', LLM_WHISPER_URL: 'http://w:8', LLM_WHISPER_TOKEN: 'whisper-secret' }), f);
+    await handleDoor(post('/v1/images/generations', json({ prompt: 'x' })), '/v1/images/generations', withTok, tracker);
+    const fd = new FormData();
+    fd.set('file', new File([new Uint8Array([1, 2])], 'a.wav'));
+    await handleDoor(post('/v1/audio/transcriptions', fd, { authorization: `Bearer ${TOK}` }), '/v1/audio/transcriptions', withTok, tracker);
+    const bare = loadDoors(env({ LLM_IMAGE_URL: 'http://img:9' }), f);
+    await handleDoor(post('/v1/images/generations', json({ prompt: 'x' })), '/v1/images/generations', bare, tracker);
+    expect(seen).toEqual(['Bearer shim-secret', 'Bearer whisper-secret', undefined]);
+  });
+});
+
 describe('app wiring', () => {
   test('createApp serves a door ahead of the Access check', async () => {
     const { createApp } = await import('../app');

@@ -29,8 +29,8 @@ const num = (v: string | undefined, d: number, name = 'a timeout'): number => {
  *
  * LLM_DOOR_TOKENS    name=token,... (tokens 24+ chars), one per caller
  * LLM_EMBED_LANES    name=url[|model],... Ollama servers for /v1/embeddings; LLM_EMBED_MODEL names the one model (qwen3-embedding:0.6b)
- * LLM_IMAGE_URL      base URL of an OpenAI-shaped image server; LLM_IMAGE_MODEL names its model
- * LLM_WHISPER_URL    base URL of an OpenAI-shaped Whisper server; LLM_WHISPER_MODEL names its model
+ * LLM_IMAGE_URL      base URL of an OpenAI-shaped image server; LLM_IMAGE_MODEL names its model; LLM_IMAGE_TOKEN is the optional bearer it needs
+ * LLM_WHISPER_URL    base URL of an OpenAI-shaped Whisper server; LLM_WHISPER_MODEL names its model; LLM_WHISPER_TOKEN is the optional bearer it needs
  */
 export function loadDoors(env: NodeJS.ProcessEnv = process.env, fetchImpl?: typeof fetch): Doors {
   const { tokens, skipped } = parseDoorTokens(env.LLM_DOOR_TOKENS);
@@ -48,9 +48,9 @@ export function loadDoors(env: NodeJS.ProcessEnv = process.env, fetchImpl?: type
     return v;
   };
   const imageUrl = url('LLM_IMAGE_URL');
-  if (imageUrl) doors.images = new Upstream({ url: imageUrl, model: env.LLM_IMAGE_MODEL || 'image', timeoutMs: num(env.LLM_IMAGE_TIMEOUT_MS, 300_000, 'LLM_IMAGE_TIMEOUT_MS'), maxInflight: 1, fetchImpl });
+  if (imageUrl) doors.images = new Upstream({ url: imageUrl, model: env.LLM_IMAGE_MODEL || 'image', timeoutMs: num(env.LLM_IMAGE_TIMEOUT_MS, 300_000, 'LLM_IMAGE_TIMEOUT_MS'), maxInflight: 1, token: env.LLM_IMAGE_TOKEN?.trim() || undefined, fetchImpl });
   const whisperUrl = url('LLM_WHISPER_URL');
-  if (whisperUrl) doors.whisper = new Upstream({ url: whisperUrl, model: env.LLM_WHISPER_MODEL || 'whisper-1', timeoutMs: num(env.LLM_WHISPER_TIMEOUT_MS, 120_000, 'LLM_WHISPER_TIMEOUT_MS'), maxInflight: 2, fetchImpl });
+  if (whisperUrl) doors.whisper = new Upstream({ url: whisperUrl, model: env.LLM_WHISPER_MODEL || 'whisper-1', timeoutMs: num(env.LLM_WHISPER_TIMEOUT_MS, 120_000, 'LLM_WHISPER_TIMEOUT_MS'), maxInflight: 2, token: env.LLM_WHISPER_TOKEN?.trim() || undefined, fetchImpl });
   if (!tokens.size && (doors.embeddings || doors.images || doors.whisper)) throw new DoorConfigError('a door is configured but LLM_DOOR_TOKENS is empty');
   return doors;
 }
