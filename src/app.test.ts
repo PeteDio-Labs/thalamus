@@ -48,7 +48,7 @@ describe("config fails closed", () => {
 describe("/health key version", () => {
   test("reports the version the deploy passed, never a value", async () => {
     const res = await call(createApp({ verifier, checks: { db: async () => true }, info: { ask_token_version: keyVersion("3") } }), "/health");
-    expect(await res.json()).toEqual({ ask_token_version: 3, ok: true, db: true });
+    expect(await res.json()).toMatchObject({ ask_token_version: 3, ok: true, db: true, emitter: { enabled: false } });
   });
   test("reports null when the deploy passed none, and a down check still answers 503", async () => {
     const res = await call(createApp({ verifier, checks: { db: async () => false }, info: { ask_token_version: keyVersion(undefined) } }), "/health");
@@ -64,12 +64,20 @@ describe("/health", () => {
   test("reports one flag per dependency", async () => {
     const res = await call(createApp({ verifier, checks: { db: async () => true } }), "/health");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, db: true });
+    expect(await res.json()).toMatchObject({ ok: true, db: true });
+  });
+  test("shows the Kafka feed counters, off by default, and a dropping feed does not turn health red", async () => {
+    const off = await (await call(createApp({ verifier }), "/health")).json();
+    expect(off.emitter).toMatchObject({ enabled: false, droppedFull: 0 });
+    const on = createApp({ verifier, emitterStats: () => ({ enabled: true, topic: "llm.calls", buffered: 3, sent: 9, droppedFull: 2, droppedFailed: 1, lastError: "broker down" }) });
+    const res = await call(on, "/health");
+    expect(res.status).toBe(200);
+    expect((await res.json()).emitter).toMatchObject({ enabled: true, droppedFull: 2, droppedFailed: 1 });
   });
   test("a down dependency is a 503 with its flag false", async () => {
     const res = await call(createApp({ verifier, checks: { db: async () => false } }), "/health");
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ ok: false, db: false });
+    expect(await res.json()).toMatchObject({ ok: false, db: false });
   });
   test("/api/health is the same route", async () => {
     expect((await call(createApp({ verifier, checks: { db: async () => false } }), "/api/health")).status).toBe(503);
@@ -81,7 +89,7 @@ describe("/health", () => {
   test("a check that throws synchronously is down", async () => {
     const res = await call(createApp({ verifier, checks: { db: () => { throw new Error("unavailable"); } } }), "/health");
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ ok: false, db: false });
+    expect(await res.json()).toMatchObject({ ok: false, db: false });
   });
   test("a check that throws is down, never up", async () => {
     const boom = async () => { throw new Error("refused"); };

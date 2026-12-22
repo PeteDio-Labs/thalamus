@@ -109,6 +109,12 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 | `LLM_CODER_TOKENS` | none | `name=token,name2=token2`. A token is at least 24 characters. With none set, the coder route refuses every request. It needs `LLM_CORTEX_LANES`. |
 | `LLM_CODING_IDLE_MS` | `600000` | How long the lease stays open after the last coder request. |
 
+### The Kafka call feed
+
+Set `KAFKA_BROKERS` (comma-separated `host:port`) to publish one JSON message per audited call to the topic `KAFKA_TOPIC` (default `llm.calls`). The log warehouse reads it. With `KAFKA_BROKERS` unset or blank the feed is off and nothing loads. A message holds `id`, `ts`, `model`, `gpu_lane`, `tokens_in`, `tokens_out`, `latency_ms`, `status`, `caller` and `cost`. It never holds prompt text, response text or an error message. `gpu_lane` is the Ollama lane, or the provider for a hosted call.
+
+The feed never slows or fails a call. A record goes onto a buffer of 1,000 and a timer sends batches every second. When the buffer is full the oldest record drops. When a send fails, its batch drops. `GET /health` shows the counters under `emitter` (`enabled`, `buffered`, `sent`, `droppedFull`, `droppedFailed`, `lastError`, which is a fixed code such as `send_failed` and never the broker's error text), and a `kafka emitter: dropped N records` line prints when the count changes. A dropping feed does not turn `/health` red: the feed is not a dependency of a call. On shutdown the feed does not flush, so up to one second of buffered records is lost. The producer is `kafkajs`, which loads only when the feed is on. The broker must already have the topic, because the producer does not create it.
+
 ### The hosted key
 
 With the flag on, the gateway starts without a key and asks Vault for it. Vault seals every night around 02:45, so a failed read is normal: the gateway keeps any key it already holds, records why the read failed, and retries every minute until it has one, then refreshes every six hours. Until a key loads, a hosted call returns an error record that names Vault. The key stays in memory. It is never logged, never in an audit record and never in a link report.

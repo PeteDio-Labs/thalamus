@@ -11,6 +11,7 @@ import { anthropicProvider, ollamaProvider, type Effort } from './providers';
 import { KeyHolder, VaultKeySource } from './keys';
 import { LinkMonitor } from './links';
 import { OllamaPool, parseLanes } from './pool';
+import { emitterFromEnv, type Emitter } from './emitter';
 import { ConfigError } from '../config';
 import { Cortex, parseLanes as parseCortexLanes } from '../cortex/cortex';
 import { cortexProvider } from '../cortex/provider';
@@ -37,6 +38,8 @@ export interface Runtime {
   /** The hosted batch lane. Absent when LLM_ANTHROPIC_ENABLED is off. */
   batcher?: Batcher;
   capUsd: number;
+  /** The Kafka call-record feed, or null when KAFKA_BROKERS is unset. */
+  emitter: Emitter | null;
   /** Starts the Vault key loader and the link monitor. Returns a stop function. */
   start: () => () => void;
 }
@@ -45,7 +48,8 @@ let rt: Runtime | null = null;
 
 export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runtime> {
   if (rt) return rt;
-  const tracker = new Tracker({ lokiUrl: env.LLM_LOKI_URL || undefined });
+  const emitter = await emitterFromEnv(env);
+  const tracker = new Tracker({ lokiUrl: env.LLM_LOKI_URL || undefined, onRecord: emitter ? (r) => emitter.emit(r) : undefined });
   const ollamaUrl = env.LLM_OLLAMA_URL || 'http://192.168.50.246:11434';
   const enabled = flag(env.LLM_ANTHROPIC_ENABLED);
   const holder = new KeyHolder(enabled);
@@ -116,13 +120,15 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     const stopKeys = source && env.LLM_VAULT_ADDR ? source.start(holder) : () => {};
     const stopLinks = links.start();
     const stopCortex = cortex ? cortex.start() : () => {};
+    const stopEmitter = emitter ? emitter.start() : () => {};
     return () => {
       stopKeys();
       stopLinks();
       stopCortex();
+      stopEmitter();
     };
   };
   const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, start };
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start };
   return rt;
 }

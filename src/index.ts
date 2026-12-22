@@ -14,7 +14,7 @@ try {
     aud: config.accessAud,
     fetchJwks: createJwksFetcher(config.teamDomain),
   });
-  const { gateway, tracker, links, pool, batcher, cortex, coderAuth, capUsd, start } = await getLlm();
+  const { gateway, tracker, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start } = await getLlm();
   // Read this month's hosted spend back from Loki before serving, so a restart does not reset the cap.
   const restored = await tracker.restoreSpend();
   console.log(`spend restore: ${restored.ok ? `read ${restored.examined} records, restored $${restored.restoredUsd.toFixed(4)}` : `failed (${restored.error}); the cap may undercount this month`}`);
@@ -38,7 +38,7 @@ try {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
-  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, doors, info: { ask_token_version: keyVersion(process.env.LLM_ASK_TOKEN_VERSION) } }) });
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, doors, info: { ask_token_version: keyVersion(process.env.LLM_ASK_TOKEN_VERSION) }, emitterStats: emitter ? () => emitter.stats() : undefined }) });
   start();
   // Metrics (PET-1079) get their own listener, so the API stays on loopback while Prometheus on 240 scrapes
   // this one. It carries counts, lane names and caller names, no text and no credential. Off until a port is set.
@@ -54,6 +54,7 @@ try {
       console.error(`metrics listener failed to start: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  console.log(emitter ? `kafka emitter: on, topic ${emitter.stats().topic}` : "kafka emitter: off (KAFKA_BROKERS is unset)");
   console.log(`listening on :${config.port}`);
 } catch (e) {
   if (!(e instanceof ConfigError) && !(e instanceof CallerTokenError) && !(e instanceof DoorConfigError)) throw e;

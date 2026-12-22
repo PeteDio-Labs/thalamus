@@ -1,6 +1,6 @@
 {
   "name": "petedio-llm",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,9 @@
     "test": "bun test",
     "build:shim": "bun build src/shims/comfyui-main.ts --compile --target=bun-linux-x64 --outfile dist/comfyui-shim",
     "build:binary": "bun build src/index.ts --compile --target=bun-linux-x64 --outfile dist/petedio-llm"
+  },
+  "dependencies": {
+    "kafkajs": "^2.2.4"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
