@@ -1,0 +1,78 @@
+import { describe, expect, test } from "bun:test";
+import { judge, propose, quoteProblem, type Ask } from "./check";
+import { gatewayAsk } from "./gateway-ask";
+import { PACK_CHARS, PACK_CHUNKS, pack, prometheus, recall, split } from "./pack";
+
+const chunks = [{ id: "C1", ref: "recall:vault:Systems/backups.md", text: "The nightly backup job runs on pve03\nand skips guest 223 since November." }];
+const claim = { text: "Backups skip guest 223", chunk: "C1", quote: "runs on pve03 and skips guest 223" };
+const draft = (claims: unknown[], items: unknown[]) => JSON.stringify({ title: "t", summary: "s", risk: "r", rollback: "b", claims, items });
+const item = (claims: number[]) => ({ name: "n", body: "b", claims });
+
+/** A fake gateway: the first call is the draft, later calls are the judge. */
+function fake(first: string, judgeReply: () => string = () => '{"supported":true,"why":"stated"}') {
+  const lanes: string[] = [];
+  const ask: Ask = async (r) => {
+    lanes.push(r.lane);
+    return lanes.length === 1 ? first : judgeReply();
+  };
+  return { ask, lanes };
+}
+
+describe("pack", () => {
+  test("splits on line breaks and keeps every part under the limit", () => {
+    const parts = split(`${"a".repeat(1000)}\n${"b".repeat(1500)}`, 1800);
+    expect(parts).toEqual(["a".repeat(1000), "b".repeat(1500)]);
+  });
+
+  test("stops at the chunk and character budgets and says what it dropped", () => {
+    const many = pack(Array.from({ length: 12 }, (_, i) => ({ ref: `r${i}`, text: "x" })));
+    expect([many.chunks.length, many.dropped]).toEqual([PACK_CHUNKS, 4]);
+    const big = pack([{ ref: "big", text: "y".repeat(40_000) }]);
+    expect(big.chunks.reduce((n, c) => n + c.text.length, 0)).toBeLessThanOrEqual(PACK_CHARS);
+    expect(big.dropped).toBeGreaterThan(0);
+  });
+
+  test("a failed or empty read is an error", async () => {
+    expect(recall("http://s", "t", "q", 3, async () => new Response("", { status: 502 }))).rejects.toThrow("502");
+    expect(recall("http://s", "t", "q", 3, async () => Response.json({}))).rejects.toThrow("result list");
+    expect(prometheus("http://p", "up", new Date(), async () => Response.json({ data: { result: [] } }))).rejects.toThrow("no series");
+  });
+});
+
+describe("fact check", () => {
+  test("a quote must be in the cited source", () => {
+    expect(quoteProblem(claim, chunks)).toBeNull();
+    expect(quoteProblem({ ...claim, chunk: "C9" }, chunks)).toContain("not in the pack");
+    expect(quoteProblem({ ...claim, quote: "skips" }, chunks)).toContain("too short");
+    expect(quoteProblem({ ...claim, quote: "skips guest 224 since November" }, chunks)).toContain("not in the source");
+  });
+
+  test("a made-up quote never reaches the judge, and a broken judge fails the claim", async () => {
+    let calls = 0;
+    const ask: Ask = async () => (calls++, "not json");
+    expect((await judge({ ...claim, quote: "a quote that nobody ever wrote" }, chunks, "b", ask)).passed).toBe(false);
+    expect(calls).toBe(0);
+    expect((await judge(claim, chunks, "b", ask)).why).toContain("unreadable");
+    expect((await judge(claim, chunks, "b", async () => { throw new Error("timeout"); })).passed).toBe(false);
+  });
+
+  test("keeps only tickets whose every claim passed, and judges on the other lane", async () => {
+    const bad = { ...claim, quote: "a quote that nobody ever wrote" };
+    const f = fake(draft([claim, bad], [item([1]), item([1, 2]), item([]), item([7])]));
+    const r = await propose("goal", chunks, { draft: "laptop", check: "3060ti" }, f.ask);
+    expect([r.items.length, r.held.length, r.passed]).toEqual([1, 3, true]);
+    expect(f.lanes).toEqual(["laptop", "3060ti"]);
+  });
+
+  test("refuses an empty pack, a single lane and a malformed draft", async () => {
+    const f = fake("{}");
+    expect(propose("g", [], { draft: "a", check: "b" }, f.ask)).rejects.toThrow("empty");
+    expect(propose("g", chunks, { draft: "a", check: "a" }, f.ask)).rejects.toThrow("different lanes");
+    expect(propose("g", chunks, { draft: "a", check: "b" }, f.ask)).rejects.toThrow("shape");
+  });
+
+  test("the gateway client reports a failed call", async () => {
+    const ask = gatewayAsk("http://t", "k", async () => Response.json({ ok: false, record: { result: "timeout" } }, { status: 502 }));
+    expect(ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, job: "cortex/fast", maxTokens: 1 })).rejects.toThrow("timeout");
+  });
+});

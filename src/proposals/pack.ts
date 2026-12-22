@@ -1,0 +1,80 @@
+/**
+ * The context packer (PET-1273): cuts sources into small chunks with ids, so a small local model reads only
+ * what it needs and a proposal can cite where each fact came from. Recall is the first search surface. A
+ * Prometheus query is a live read, and its chunk says when it was read.
+ */
+export interface Chunk {
+  /** Unique within a pack: `C1`, `C2`. Short, so a small model copies it correctly. */
+  id: string;
+  /** Where it came from, such as `recall:vault:Systems/search.md` or `live:prometheus:up`. */
+  ref: string;
+  text: string;
+}
+
+export interface Source {
+  ref: string;
+  text: string;
+}
+
+/** Recall's longest chunk. Eight of these fit the gateway's 20,000-character prompt with room for instructions. */
+export const CHUNK_CHARS = 1800;
+export const PACK_CHARS = 14_400;
+export const PACK_CHUNKS = 8;
+
+/** Splits on line breaks where it can, so a quote rarely spans two chunks. */
+export function split(text: string, max = CHUNK_CHARS): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    const nl = rest.lastIndexOf("\n", max);
+    const at = nl > max / 2 ? nl : max;
+    out.push(rest.slice(0, at).trimEnd());
+    rest = rest.slice(at).trimStart();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/** Keeps sources in order, so put live reads first. Returns what it dropped so the caller can say so. */
+export function pack(sources: Source[]): { chunks: Chunk[]; dropped: number } {
+  const chunks: Chunk[] = [];
+  let used = 0;
+  let dropped = 0;
+  for (const s of sources) {
+    for (const text of split(s.text)) {
+      if (chunks.length >= PACK_CHUNKS || used + text.length > PACK_CHARS) {
+        dropped++;
+        continue;
+      }
+      chunks.push({ id: `C${chunks.length + 1}`, ref: s.ref, text });
+      used += text.length;
+    }
+  }
+  return { chunks, dropped };
+}
+
+type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** Recall's `GET /api/search`. A failed read is an error, never an empty result. */
+export async function recall(base: string, token: string, query: string, k: number, f: Fetch = fetch): Promise<Source[]> {
+  const url = `${base.replace(/\/$/, "")}/api/search?q=${encodeURIComponent(query)}&k=${k}`;
+  const res = await f(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`recall answered ${res.status}`);
+  const body = (await res.json()) as { results?: unknown; hits?: unknown };
+  const hits = body.results ?? body.hits;
+  if (!Array.isArray(hits)) throw new Error("recall answered without a result list");
+  return (hits as Array<{ source?: string; ref?: string; text?: string }>)
+    .filter((h) => typeof h.text === "string" && typeof h.ref === "string")
+    .map((h) => ({ ref: `recall:${h.source}:${h.ref}`, text: h.text! }));
+}
+
+/** One instant query, rendered as lines of `labels = value`. An empty result is an error: it proves nothing. */
+export async function prometheus(base: string, query: string, now: Date, f: Fetch = fetch): Promise<Source> {
+  const res = await f(`${base.replace(/\/$/, "")}/api/v1/query?query=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`prometheus answered ${res.status}`);
+  const body = (await res.json()) as { data?: { result?: Array<{ metric: Record<string, string>; value: [number, string] }> } };
+  const rows = body.data?.result;
+  if (!rows?.length) throw new Error(`prometheus returned no series for ${query}`);
+  const lines = rows.map((r) => `${Object.entries(r.metric).map(([k, v]) => `${k}=${v}`).join(" ")} value=${r.value[1]}`);
+  return { ref: `live:prometheus:${query}`, text: `Live read at ${now.toISOString()} of ${query}\n${lines.join("\n")}` };
+}
