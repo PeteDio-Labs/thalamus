@@ -7,6 +7,7 @@
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",
     "propose": "bun src/proposals/cli.ts",
+    "draft-patch": "bun src/proposals/patch-cli.ts",
     "file-proposal": "bun src/proposals/file.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src/",
