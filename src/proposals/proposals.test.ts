@@ -13,7 +13,7 @@ function fake(first: string, judgeReply: () => string = () => '{"supported":true
   const lanes: string[] = [];
   const ask: Ask = async (r) => {
     lanes.push(r.lane);
-    return lanes.length === 1 ? first : judgeReply();
+    return lanes.length === 1 ? { text: first, model: "big" } : { text: judgeReply(), model: "small" };
   };
   return { ask, lanes };
 }
@@ -49,11 +49,11 @@ describe("fact check", () => {
 
   test("a made-up quote never reaches the judge, and a broken judge fails the claim", async () => {
     let calls = 0;
-    const ask: Ask = async () => (calls++, "not json");
-    expect((await judge({ ...claim, quote: "a quote that nobody ever wrote" }, chunks, "b", ask)).passed).toBe(false);
+    const ask: Ask = async () => (calls++, { text: "not json", model: "small" });
+    expect((await judge({ ...claim, quote: "a quote that nobody ever wrote" }, chunks, "b", "big", ask)).passed).toBe(false);
     expect(calls).toBe(0);
-    expect((await judge(claim, chunks, "b", ask)).why).toContain("unreadable");
-    expect((await judge(claim, chunks, "b", async () => { throw new Error("timeout"); })).passed).toBe(false);
+    expect((await judge(claim, chunks, "b", "big", ask)).why).toContain("unreadable");
+    expect((await judge(claim, chunks, "b", "big", async () => { throw new Error("timeout"); })).passed).toBe(false);
   });
 
   test("keeps only tickets whose every claim passed, and judges on the other lane", async () => {
@@ -61,7 +61,22 @@ describe("fact check", () => {
     const f = fake(draft([claim, bad], [item([1]), item([1, 2]), item([]), item([7])]));
     const r = await propose("goal", chunks, { draft: "laptop", check: "3060ti" }, f.ask);
     expect([r.items.length, r.held.length, r.passed]).toEqual([1, 3, true]);
-    expect(f.lanes).toEqual(["laptop", "3060ti"]);
+    expect(f.lanes).toEqual(["laptop", "3060ti", "3060ti"]);
+  });
+
+  test("holds a ticket the judge rejects, and fails a judge that is the drafting model", async () => {
+    let n = 0;
+    const f = fake(draft([claim], [item([1])]), () => (n++ === 0 ? '{"supported":true,"why":""}' : '{"supported":false,"why":"invents a host"}'));
+    const r = await propose("goal", chunks, { draft: "laptop", check: "3060ti" }, f.ask);
+    expect([r.items.length, r.held.length]).toEqual([0, 1]);
+    const same: Ask = async () => ({ text: '{"supported":true,"why":""}', model: "big" });
+    expect((await judge(claim, chunks, "b", "big", same)).why).toContain("drafting model");
+  });
+
+  test("every chunk of a live read keeps its read time", () => {
+    const r = pack([{ ref: "live", header: "Live read at noon", text: "line\n".repeat(800) }]);
+    expect(r.chunks.length).toBeGreaterThan(1);
+    expect(r.chunks.every((c) => c.text.startsWith("Live read at noon") && c.text.length <= 1800)).toBe(true);
   });
 
   test("refuses an empty pack, a single lane and a malformed draft", async () => {
@@ -73,6 +88,6 @@ describe("fact check", () => {
 
   test("the gateway client reports a failed call", async () => {
     const ask = gatewayAsk("http://t", "k", async () => Response.json({ ok: false, record: { result: "timeout" } }, { status: 502 }));
-    expect(ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, job: "cortex/fast", maxTokens: 1 })).rejects.toThrow("timeout");
+    expect(ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, numCtx: 4096, maxTokens: 1, priority: 5 })).rejects.toThrow("timeout");
   });
 });

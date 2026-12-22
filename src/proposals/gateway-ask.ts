@@ -12,8 +12,8 @@ export function gatewayAsk(base: string, token: string, f: Fetch = fetch): Ask {
       body: JSON.stringify({ provider: "ollama", ...req }),
       signal: AbortSignal.timeout(600_000),
     });
-    const body = (await res.json().catch(() => null)) as { ok?: boolean; text?: string; error?: string; record?: { result?: string } } | null;
-    if (!res.ok || !body?.ok || typeof body.text !== "string") throw new Error(`thalamus answered ${res.status} ${body?.record?.result ?? body?.error ?? ""}`.trim());
-    return body.text;
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; text?: string; error?: string; record?: { result?: string; error?: string; model?: string } } | null;
+    if (!res.ok || !body?.ok || typeof body.text !== "string" || !body.record?.model) throw new Error(`thalamus answered ${res.status} ${body?.record?.result ?? body?.error ?? ""} ${body?.record?.error ?? ""}`.trim());
+    return { text: body.text, model: body.record.model };
   };
 }

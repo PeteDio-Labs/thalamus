@@ -14,6 +14,8 @@ export interface Chunk {
 export interface Source {
   ref: string;
   text: string;
+  /** Repeated on every chunk of this source, so a later part of a live read still says when it was read. */
+  header?: string;
 }
 
 /** Recall's longest chunk. Eight of these fit the gateway's 20,000-character prompt with room for instructions. */
@@ -41,7 +43,9 @@ export function pack(sources: Source[]): { chunks: Chunk[]; dropped: number } {
   let used = 0;
   let dropped = 0;
   for (const s of sources) {
-    for (const text of split(s.text)) {
+    const head = s.header ? `${s.header}\n` : "";
+    for (const part of split(s.text, CHUNK_CHARS - head.length)) {
+      const text = head + part;
       if (chunks.length >= PACK_CHUNKS || used + text.length > PACK_CHARS) {
         dropped++;
         continue;
@@ -76,5 +80,5 @@ export async function prometheus(base: string, query: string, now: Date, f: Fetc
   const rows = body.data?.result;
   if (!rows?.length) throw new Error(`prometheus returned no series for ${query}`);
   const lines = rows.map((r) => `${Object.entries(r.metric).map(([k, v]) => `${k}=${v}`).join(" ")} value=${r.value[1]}`);
-  return { ref: `live:prometheus:${query}`, text: `Live read at ${now.toISOString()} of ${query}\n${lines.join("\n")}` };
+  return { ref: `live:prometheus:${query}`, header: `Live read at ${now.toISOString()} of ${query}`, text: lines.join("\n") };
 }
