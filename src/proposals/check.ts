@@ -87,11 +87,21 @@ export function readDraft(text: string): Draft {
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
+/** A claim that guesses. The judge passed one on the first real run, so code refuses it. A capital "May" is a month. */
+const HEDGE = /\b(may|[Mm]ight|[Cc]ould|[Ll]ikely|[Pp]ossibly|[Pp]robably|[Aa]ppears to|[Ss]eems to)\b/g;
+
+/** The first hedge in the claim that the quote does not use as a whole word, in any case. */
+function addedHedge(claim: string, quote: string): string | undefined {
+  return [...claim.matchAll(HEDGE)].map((m) => m[0]).find((h) => !new RegExp(`\\b${h}\\b`, "i").test(quote));
+}
+
 /** The check that needs no model. Returns the failure, or null when the quote is really there. */
 export function quoteProblem(claim: Claim, chunks: Chunk[]): string | null {
   const c = chunks.find((x) => x.id === claim.chunk);
   if (!c) return "cites a source that is not in the pack";
   const q = squash(claim.quote);
+  const hedge = addedHedge(claim.text, q);
+  if (hedge) return `the claim guesses ("${hedge}") where its quote does not`;
   if (q.length < MIN_QUOTE) return "quote is too short to prove anything";
   return squash(c.text).includes(q) ? null : "quote is not in the source";
 }
