@@ -29,8 +29,11 @@ describe("filer", () => {
   });
 
   test("refuses text shaped like a secret", () => {
-    const leaked = { ...result, items: [{ ...item, body: "password: hunter2hunter2" }] };
-    expect(() => toIntents(leaked, new Date())).toThrow("secret");
+    const fake = "x1".repeat(12);
+    for (const body of ["password: hunter2hunter2", `hvs.${fake}`, `VAULT_TOKEN=${fake}`, `PLEX_TOKEN: ${fake}`, `"password": "${fake}"`, "postgres://app:hunter2@db/x"]) {
+      expect(() => toIntents({ ...result, items: [{ ...item, body }] }, new Date())).toThrow("secret");
+    }
+    expect(() => toIntents({ ...result, items: [{ ...item, body: "Read the token from Vault; see commit 8cf1ce2af76ffdc62706814ed15872664916b771" }] }, new Date())).not.toThrow();
   });
 
   test("files nothing when nothing passed or the draft floods", () => {

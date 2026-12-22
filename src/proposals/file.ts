@@ -23,15 +23,33 @@ export const MAX_ITEMS = 6;
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\\/g, "&#92;");
 const line = (s: string, max: number) => s.replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, max);
 
-/** Quotes come from notes and live reads, and intents land in git. Anything shaped like a secret stops the run. */
-const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(ghp|gho|github_pat|sk-ant|hvs|AKIA)[-_A-Za-z0-9]{10,}|\b(token|password|secret|api[_-]?key)\s*[=:]\s*\S{8,}|Bearer [A-Za-z0-9._-]{20,}/i;
+/**
+ * Quotes come from notes and live reads, and intents land in git. Anything shaped like a secret stops the run.
+ * Ported from `SECRET_PATTERNS` in petedio-pm's `plane_desk.py`, plus quoted JSON keys and URL passwords.
+ */
+const SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+  /\bhv[sbr]\.[A-Za-z0-9_-]{16,}/,
+  /\b(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}/,
+  /\bsk-ant-[A-Za-z0-9_-]{10,}/,
+  /\b(AKIA|ASIA)[A-Z0-9]{16}\b/,
+  /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/i,
+  /(token|secret|password|passwd|api[_-]?key|_key|-key|authorization)["']?\s*[:=]\s*["']?[^\s<>"'&]{6,}/i,
+  /\btoken\b[^\n]{0,60}?(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/i,
+  /:\/\/[^\s/:@]+:[^\s/@]+@/,
+  /\b[A-Fa-f0-9]{41,}\b/,
+  /(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])\b[A-Za-z0-9+/_-]{40,}/,
+];
 
 export function toIntents(r: Result, now: Date): Intent[] {
   if (!r.passed || !r.items.length) throw new Error("no ticket passed the fact check, so there is nothing to file");
   if (r.items.length > MAX_ITEMS) throw new Error(`${r.items.length} tickets passed; file at most ${MAX_ITEMS}`);
   const claims = (ns: number[]) =>
     `<ul>${ns.map((n) => r.verdicts[n - 1]!.claim).map((c) => `<li>${esc(c.text)} <code>${esc(c.quote)}</code></li>`).join("")}</ul>`;
-  if (SECRET.test(JSON.stringify([r.draft, r.items, r.verdicts.map((v) => v.claim)]))) throw new Error("the proposal holds text shaped like a secret, so nothing is filed");
+  // Raw strings, not JSON: escaping would hide a quoted value from the patterns.
+  const texts = [r.draft.title, r.draft.summary, r.draft.risk, r.draft.rollback, ...r.items.flatMap((i) => [i.name, i.body]), ...r.verdicts.flatMap((v) => [v.claim.text, v.claim.quote])];
+  if (texts.some((t) => SECRETS.some((p) => p.test(t)))) throw new Error("the proposal holds text shaped like a secret, so nothing is filed");
   // The same proposal gives the same ids, and the desk refuses a reused id, so a rerun cannot file twice.
   const run = createHash("sha256").update(JSON.stringify([r.draft.title, r.items])).digest("hex").slice(0, 10);
   const make = (n: number, name: string, html: string): Intent => ({
