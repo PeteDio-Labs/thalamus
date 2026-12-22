@@ -25,6 +25,7 @@ export const PACK_CHUNKS = 8;
 
 /** Splits on line breaks where it can, so a quote rarely spans two chunks. */
 export function split(text: string, max = CHUNK_CHARS): string[] {
+  if (max < 200) throw new Error("a chunk header leaves no room for text; shorten the query");
   const out: string[] = [];
   let rest = text.trim();
   while (rest.length > max) {

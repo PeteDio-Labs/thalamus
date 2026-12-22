@@ -1,6 +1,9 @@
 /** Every model call goes through Thalamus's `POST /v1/ask`, so it is queued and audited like any other. */
 import type { Ask } from "./check";
 
+/** The shared ask token needs a caller in the body. A per-caller token must be the `proposals=` one. */
+const CALLER = "proposals";
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export function gatewayAsk(base: string, token: string, f: Fetch = fetch): Ask {
@@ -9,7 +12,7 @@ export function gatewayAsk(base: string, token: string, f: Fetch = fetch): Ask {
     const res = await f(url, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ provider: "ollama", ...req }),
+      body: JSON.stringify({ provider: "ollama", caller: CALLER, ...req }),
       signal: AbortSignal.timeout(600_000),
     });
     const body = (await res.json().catch(() => null)) as { ok?: boolean; text?: string; error?: string; record?: { result?: string; error?: string; model?: string } } | null;
