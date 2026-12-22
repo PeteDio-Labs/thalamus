@@ -60,9 +60,15 @@ export function pack(sources: Source[]): { chunks: Chunk[]; dropped: number } {
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** A ticket or change key, a path, a file name or a PR number: text that keyword search finds and meaning can miss. */
+const EXACT = /\b[A-Z]{2,5}-\d+\b|\S[/_]\S|\w\.(ts|py|sh|yml|yaml|md|tf|json)\b|#\d+/;
+
+/** Meaning finds reworded questions best (petedio-search#29). An exact key needs keyword too. */
+export const recallMode = (query: string): "meaning" | "hybrid" => (EXACT.test(query) ? "hybrid" : "meaning");
+
 /** Recall's `GET /api/search`. A failed read is an error, never an empty result. */
 export async function recall(base: string, token: string, query: string, k: number, f: Fetch = fetch): Promise<Source[]> {
-  const url = `${base.replace(/\/$/, "")}/api/search?q=${encodeURIComponent(query)}&k=${k}`;
+  const url = `${base.replace(/\/$/, "")}/api/search?q=${encodeURIComponent(query)}&k=${k}&mode=${recallMode(query)}`;
   const res = await f(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`recall answered ${res.status}`);
   const body = (await res.json()) as { results?: unknown; hits?: unknown };
