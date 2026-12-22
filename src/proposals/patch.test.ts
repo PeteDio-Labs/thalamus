@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask } from "./check";
-import { applyEdits, draftPatch, insideRoot } from "./patch";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyEdits, draftPatch, insideRoot, writeUnchanged } from "./patch";
 
 const files = { "a.ts": "export const limit = 5;\nexport const other = 5;\n" };
 const edit = { path: "a.ts", find: "limit = 5", replace: "limit = 8" };
@@ -28,9 +31,28 @@ describe("patch drafter", () => {
     }
   });
 
-  test("keeps paths inside the repository and the source under the window", () => {
-    expect(() => insideRoot("/repo", "../etc/passwd")).toThrow("outside");
-    expect(() => insideRoot("/repo", "/etc/passwd")).toThrow("outside");
+  test("refuses paths outside the repository, through a symlink, or into files that run", () => {
+    const dir = mkdtempSync(join(tmpdir(), "patch-"));
+    const out = mkdtempSync(join(tmpdir(), "out-"));
+    writeFileSync(join(out, "x"), "x");
+    writeFileSync(join(dir, "a.ts"), "a");
+    mkdirSync(join(dir, ".git"));
+    writeFileSync(join(dir, ".git", "config"), "c");
+    symlinkSync(join(out, "x"), join(dir, "link"));
+    symlinkSync(join(dir, ".git", "config"), join(dir, "cfg"));
+    expect(insideRoot(dir, "a.ts").endsWith("a.ts")).toBe(true);
+    expect(() => insideRoot(dir, "link")).toThrow("outside");
+    expect(() => insideRoot(dir, "cfg")).toThrow("never edits");
+    expect(() => insideRoot(dir, "/etc/passwd")).toThrow("outside");
+  });
+
+  test("writes nothing when a file changed while the models ran", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "patch-"));
+    writeFileSync(join(dir, "a.ts"), "new text");
+    expect(writeUnchanged(dir, { "a.ts": "old text" }, { "a.ts": "model text" })).rejects.toThrow("changed while");
+  });
+
+  test("keeps the source under the window", () => {
     expect(draftPatch("t", { "a.ts": "x".repeat(13_000) }, lanes, fake([]))).rejects.toThrow("smaller files");
   });
 });

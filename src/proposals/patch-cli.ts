@@ -1,11 +1,11 @@
 /**
  * `bun run draft-patch -- --root <repo> --file <path> --ticket "..."`. Writes the edited files into the
- * repository's working tree only when the second GPU accepts them. Run the repo's tests yourself: this
- * command runs nothing the model wrote. Exit 1 means refused and nothing changed.
+ * repository's working tree only when the second GPU accepts them. Read the diff before you run the
+ * repo's tests, because tests run the code. This command runs nothing the model wrote. Exit 1 means refused and nothing changed.
  */
 import { parseArgs } from "node:util";
 import { gatewayAsk } from "./gateway-ask";
-import { draftPatch, insideRoot } from "./patch";
+import { draftPatch, insideRoot, writeUnchanged } from "./patch";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -31,10 +31,17 @@ if (!a.ticket || !a.file?.length) {
 }
 
 const files: Record<string, string> = {};
-for (const p of a.file) files[p] = await Bun.file(insideRoot(a.root!, p)).text();
 try {
+  const seen = new Set<string>();
+  for (const p of a.file) {
+    const full = insideRoot(a.root!, p);
+    if (seen.has(full)) throw new Error(`${p} is named twice`);
+    seen.add(full);
+    files[p] = await Bun.file(full).text();
+    if (files[p]!.includes("\uFFFD")) throw new Error(`${p} is not UTF-8 text`);
+  }
   const r = await draftPatch(a.ticket, files, { draft: a["draft-lane"]!, check: a["check-lane"]! }, gatewayAsk(need("LLM_URL"), need("LLM_CALLER_TOKEN")));
-  if (r.ok) for (const [p, text] of Object.entries(r.changed)) await Bun.write(insideRoot(a.root!, p), text);
+  if (r.ok) await writeUnchanged(a.root!, files, r.changed);
   console.error(`draft-patch: read ${a.file.length} files; ${r.edits.length} edits, ${r.ok ? "accepted and written" : "refused, nothing written"}: ${r.why.slice(0, 300)}`);
   process.exit(r.ok ? 0 : 1);
 } catch (e) {
