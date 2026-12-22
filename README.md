@@ -76,6 +76,8 @@ Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports 
 
 `bun run propose` drafts a change proposal on one GPU and fact-checks it on another. It files nothing. To file the passed tickets in Backlog, run `bun run --silent file-proposal -- proposal.json` and pipe it to `python3 scripts/queue.py add -` in a `petedio-pm` clone. It makes an epic and up to 6 tickets, and never calls Plane.
 
+`POST /v1/proposals` runs the same pipeline for n8n. It exists only when `LLM_PROPOSAL_TOKENS` (`name=token`), `SEARCH_URL` and `SEARCH_TOKEN` are set. Those tokens open no other route, and startup refuses one that is also an ask token. The body is `{"goal": "..."}` and nothing else. One run goes at a time, a second gets 429, and the route files nothing. `LLM_PROPOSAL_DRAFT_LANE` and `LLM_PROPOSAL_CHECK_LANE` default to `laptop` and `3060ti`.
+
 1. The packer cuts sources into at most 8 chunks of 1,800 characters. Sources are Recall hits (`--query`), Prometheus queries (`--prom`, a live read) and files (`--file`).
 2. The draft lane writes JSON. Each claim cites a chunk and quotes it.
 3. Code checks that the quote is in the chunk. The check lane then judges the claim. A judge failure fails the claim.
