@@ -74,7 +74,7 @@ Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports 
 
 ### Change proposals (`src/proposals/`, `CHG-0031`)
 
-`bun run propose` drafts a change proposal on one GPU and fact-checks it on another. It files nothing.
+`bun run propose` drafts a change proposal on one GPU and fact-checks it on another. It files nothing. To file the passed tickets in Backlog, run `bun run --silent file-proposal -- proposal.json` and pipe it to `python3 scripts/queue.py add -` in a `petedio-pm` clone. It makes an epic and up to 6 tickets, and never calls Plane.
 
 1. The packer cuts sources into at most 8 chunks of 1,800 characters. Sources are Recall hits (`--query`), Prometheus queries (`--prom`, a live read) and files (`--file`).
 2. The draft lane writes JSON. Each claim cites a chunk and quotes it.
