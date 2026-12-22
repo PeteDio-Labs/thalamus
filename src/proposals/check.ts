@@ -76,12 +76,16 @@ function parse(text: string): unknown {
   }
 }
 
+/** Each claim is one judge call, so a runaway draft would hold a lane for minutes. */
+export const MAX_CLAIMS = 12;
+
 export function readDraft(text: string): Draft {
   const d = parse(text) as Partial<Draft> | null;
   const strings = d && (["title", "summary", "risk", "rollback"] as const).every((k) => typeof d[k] === "string");
   const claims = d && Array.isArray(d.claims) && d.claims.every((c) => typeof c?.text === "string" && typeof c.chunk === "string" && typeof c.quote === "string");
   const items = d && Array.isArray(d.items) && d.items.every((i) => typeof i?.name === "string" && typeof i.body === "string" && Array.isArray(i.claims));
   if (!strings || !claims || !items) throw new Error("the draft is not a proposal in the expected shape");
+  if (d.claims!.length > MAX_CLAIMS || d.items!.length > MAX_CLAIMS) throw new Error("the draft has more claims or tickets than the check will judge");
   return d as Draft;
 }
 

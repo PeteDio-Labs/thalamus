@@ -87,6 +87,7 @@ describe("fact check", () => {
     expect(propose("g", [], { draft: "a", check: "b" }, f.ask)).rejects.toThrow("empty");
     expect(propose("g", chunks, { draft: "a", check: "a" }, f.ask)).rejects.toThrow("different lanes");
     expect(propose("g", chunks, { draft: "a", check: "b" }, f.ask)).rejects.toThrow("shape");
+    expect(propose("g", chunks, { draft: "a", check: "b" }, fake(draft(Array(13).fill(claim), [])).ask)).rejects.toThrow("more claims");
   });
 
   test("the gateway client names its caller, and a header that fills a chunk is an error", async () => {

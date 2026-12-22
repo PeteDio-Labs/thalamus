@@ -6,6 +6,7 @@ import { IDLE_TIMEOUT_SECONDS } from "./serve-options";
 import { getLlm } from "./llm/runtime";
 import { Metrics, createMetricsApp } from "./metrics";
 import { DoorConfigError, loadDoors } from "./doors";
+import { createProposalRoute, loadProposals } from "./proposals/route";
 
 try {
   const config = loadConfig();
@@ -33,12 +34,15 @@ try {
   };
   if (!llm.askToken && callers.entries.length === 0) console.warn("No LLM_CALLER_TOKENS and no LLM_ASK_TOKEN: POST /v1/ask and /v1/chat refuse every request");
   const doors = loadDoors();
+  const proposalConfig = loadProposals(process.env);
+  const proposals = proposalConfig ? createProposalRoute(proposalConfig, gateway) : undefined;
+  console.log(`proposal route: ${proposals ? "on" : "off (LLM_PROPOSAL_TOKENS is unset)"}`);
   const ollamaUrl = (process.env.LLM_OLLAMA_URL || "http://192.168.50.246:11434").replace(/\/$/, "");
   const checks = {
     ollama: async () => (await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(2500) })).ok,
   };
   // Loopback by default: the callers (pete-bot, lab-agent) run on the same host. LLM_BIND opens it to another address.
-  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, doors, info: { ask_token_version: keyVersion(process.env.LLM_ASK_TOKEN_VERSION) }, emitterStats: emitter ? () => emitter.stats() : undefined }) });
+  Bun.serve({ hostname: process.env.LLM_BIND || "127.0.0.1", port: config.port, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createApp({ verifier, llm, checks, doors, proposals, info: { ask_token_version: keyVersion(process.env.LLM_ASK_TOKEN_VERSION) }, emitterStats: emitter ? () => emitter.stats() : undefined }) });
   start();
   // Metrics (PET-1079) get their own listener, so the API stays on loopback while Prometheus on 240 scrapes
   // this one. It carries counts, lane names and caller names, no text and no credential. Off until a port is set.
