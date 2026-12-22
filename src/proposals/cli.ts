@@ -36,7 +36,7 @@ const sources: Source[] = [];
 // Live reads first: when the pack is full, older notes drop before current facts.
 for (const q of a.prom ?? []) sources.push(await prometheus(need("PROMETHEUS_URL"), q, new Date()));
 for (const p of a.file ?? []) sources.push({ ref: `file:${p}`, text: await Bun.file(p).text() });
-for (const q of a.query ?? [a.goal]) sources.push(...(await recall(need("SEARCH_URL"), need("SEARCH_TOKEN"), q, 6)));
+for (const q of a.query ?? [a.goal]) sources.push(...(await recall(need("SEARCH_URL"), need("SEARCH_TOKEN"), q, 8)));
 
 const { chunks, dropped } = pack(sources);
 console.error(`propose: read ${sources.length} sources; packed ${chunks.length} chunks, dropped ${dropped}`);
