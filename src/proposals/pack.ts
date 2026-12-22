@@ -25,6 +25,7 @@ export const PACK_CHUNKS = 8;
 
 /** Splits on line breaks where it can, so a quote rarely spans two chunks. */
 export function split(text: string, max = CHUNK_CHARS): string[] {
+  if (max < 200) throw new Error("a chunk header leaves no room for text; shorten the query");
   const out: string[] = [];
   let rest = text.trim();
   while (rest.length > max) {
@@ -67,9 +68,10 @@ export async function recall(base: string, token: string, query: string, k: numb
   const body = (await res.json()) as { results?: unknown; hits?: unknown };
   const hits = body.results ?? body.hits;
   if (!Array.isArray(hits)) throw new Error("recall answered without a result list");
-  return (hits as Array<{ source?: string; ref?: string; text?: string }>)
+  return (hits as Array<{ id?: string; source?: string; ref?: string; text?: string }>)
     .filter((h) => typeof h.text === "string" && typeof h.ref === "string")
-    .map((h) => ({ ref: `recall:${h.source}:${h.ref}`, text: h.text! }));
+    .map((h) => ({ // Recall's chunk id names the section. It can renumber after an edit, so the pack keeps the text too.
+      ref: `recall:${h.id ?? `${h.source}:${h.ref}`}`, text: h.text! }));
 }
 
 /** One instant query, rendered as lines of `labels = value`. An empty result is an error: it proves nothing. */

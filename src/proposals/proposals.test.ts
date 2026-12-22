@@ -86,6 +86,14 @@ describe("fact check", () => {
     expect(propose("g", chunks, { draft: "a", check: "b" }, f.ask)).rejects.toThrow("shape");
   });
 
+  test("the gateway client names its caller, and a header that fills a chunk is an error", async () => {
+    let sent: { caller?: string } = {};
+    const ask = gatewayAsk("http://t", "k", async (_u, init) => ((sent = JSON.parse(init!.body as string)), Response.json({ ok: true, text: "x", record: { model: "m" } })));
+    await ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, numCtx: 4096, maxTokens: 1, priority: 5 });
+    expect(sent.caller).toBe("proposals");
+    expect(() => pack([{ ref: "live", header: "h".repeat(1800), text: "t" }])).toThrow("no room");
+  });
+
   test("the gateway client reports a failed call", async () => {
     const ask = gatewayAsk("http://t", "k", async () => Response.json({ ok: false, record: { result: "timeout" } }, { status: 502 }));
     expect(ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, numCtx: 4096, maxTokens: 1, priority: 5 })).rejects.toThrow("timeout");
