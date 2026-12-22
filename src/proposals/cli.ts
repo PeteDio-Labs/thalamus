@@ -41,7 +41,7 @@ for (const q of a.query ?? [a.goal]) sources.push(...(await recall(need("SEARCH_
 const { chunks, dropped } = pack(sources);
 console.error(`propose: read ${sources.length} sources; packed ${chunks.length} chunks, dropped ${dropped}`);
 const r = await propose(a.goal, chunks, { draft: a["draft-lane"]!, check: a["check-lane"]! }, gatewayAsk(need("LLM_URL"), need("LLM_CALLER_TOKEN")));
-await Bun.write(a.out!, `${JSON.stringify({ ...r, sources: chunks.map(({ id, ref }) => ({ id, ref })) }, null, 2)}\n`);
+await Bun.write(a.out!, `${JSON.stringify({ ...r, sources: chunks }, null, 2)}\n`);
 const passed = r.verdicts.filter((v) => v.passed).length;
 console.error(`propose: checked ${r.verdicts.length} claims, ${passed} passed; ${r.items.length} tickets kept, ${r.held.length} held; wrote ${a.out}`);
 process.exit(r.passed ? 0 : 1);
