@@ -35,9 +35,10 @@ const SECRETS = [
   /\bsk-ant-[A-Za-z0-9_-]{10,}/,
   /\b(AKIA|ASIA)[A-Z0-9]{16}\b/,
   /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/i,
-  /(token|secret|password|passwd|api[_-]?key|_key|-key|authorization)(_id|s)?["']?\s*[:=]\s*["']?[^\s<>"'&]{6,}/i,
+  /(token|secret|password|passwd|api[_-]?key|_key|-key|authorization)(_id)?["']?\s*[:=]\s*["']?[^\s<>"'&]{6,}/i,
   /\btoken\b[^\n]{0,60}?(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/i,
   /:\/\/[^\s/:@]*:[^\s/@]+@/,
+  /TOKENS\s*=\s*["']?[A-Za-z0-9_-]+[:=][^\s,]{12,}/, // a name=token or name:token list
   /\bplane_api_[A-Za-z0-9]{16,}/,
   /\b[MNO][A-Za-z0-9_-]{23,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}/, // Discord bot token
   /<ApiKey>[^<]{8,}<\/ApiKey>/i,

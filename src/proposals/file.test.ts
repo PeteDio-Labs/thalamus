@@ -34,6 +34,9 @@ describe("filer", () => {
       expect(() => toIntents({ ...result, items: [{ ...item, body }] }, new Date())).toThrow("secret");
     }
     expect(() => toIntents({ ...result, items: [{ ...item, body: "Read the token from Vault; see commit 8cf1ce2af76ffdc62706814ed15872664916b771" }] }, new Date())).not.toThrow();
+    for (const body of ["Secrets: HashiCorp Vault at .223", "tokens: prompt and completion counts", "max_tokens: 200000"]) {
+      expect(() => toIntents({ ...result, items: [{ ...item, body }] }, new Date())).not.toThrow();
+    }
   });
 
   test("files nothing when nothing passed or the draft floods", () => {
