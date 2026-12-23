@@ -74,7 +74,7 @@ export function createApp({ verifier, checks = {}, info = {}, llm, doors, propos
 
     // The OpenAI-shaped model doors, each with its own per-caller bearer.
     if (llm && doors) {
-      const r = await handleDoor(req, pathname, doors, llm.tracker);
+      const r = await handleDoor(req, pathname, doors, llm.tracker, llm.cortex);
       if (r) return r;
     }
 

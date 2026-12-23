@@ -88,6 +88,7 @@ export class Cortex {
   readonly health = new Map<string, LaneHealth>();
   private leaseUntil = 0;
   private inflight = 0;
+  private imaging = 0;
   private override: { mode: Mode; until: number } | null = null;
   private lastMode: Mode = 'normal';
   private now: () => number;
@@ -116,6 +117,37 @@ export class Cortex {
     };
   }
 
+  /**
+   * An image is starting (PET-1209). The image server shares the boost card, so until it ends every other short or long
+   * request goes to the floor lane, and each boost lane is asked to drop its loaded models. The unload is best effort:
+   * a lane that does not answer keeps them, and the image then spills. A coder request is not held back.
+   */
+  async beginImage(): Promise<() => void> {
+    this.imaging++;
+    let done = false;
+    const release = () => {
+      if (done) return;
+      done = true;
+      this.imaging--;
+    };
+    await Promise.all(this.lanes.filter((l) => l.role === 'boost').map((l) => this.unloadAll(l.url)));
+    return release;
+  }
+
+  private async unloadAll(url: string): Promise<void> {
+    try {
+      const ps = await this.f(`${url}/api/ps`, { signal: AbortSignal.timeout(5000) });
+      if (!ps.ok) return;
+      const { models = [] } = (await ps.json()) as { models?: Array<{ name?: unknown }> };
+      for (const m of models) {
+        if (typeof m.name !== 'string') continue;
+        await this.f(`${url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
+      }
+    } catch {
+      // The lane is off or slow: the image goes ahead.
+    }
+  }
+
   get coderInflight(): number {
     return this.inflight;
   }
@@ -135,7 +167,7 @@ export class Cortex {
     const coding = this.mode() === 'coding';
     const pick = (l: LaneConfig): string | undefined => (need === 'coder' ? l.models.coder : need === 'long' ? (l.models.long ?? l.models.short) : l.models.short);
     let pool = this.lanes.filter((l) => pick(l));
-    if (need !== 'coder' && coding) pool = pool.filter((l) => l.role === 'floor');
+    if (need !== 'coder' && (coding || this.imaging > 0)) pool = pool.filter((l) => l.role === 'floor');
     const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 2 : 0) + (l.role === 'boost' ? 0 : 1);
     return pool
       .map((l, i) => ({ l, i }))

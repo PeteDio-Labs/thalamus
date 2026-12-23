@@ -1,3 +1,4 @@
+import type { Cortex } from '../cortex/cortex';
 import type { Tracker } from '../llm';
 import { BodyError, auditDoor, oaiError, readCapped, sha } from './shared';
 import type { Upstream } from './upstream';
@@ -12,7 +13,7 @@ const FIELDS = new Set(['model', 'prompt', 'n', 'size', 'response_format', 'qual
  * lane is one GPU and a caller cannot ask for a batch. Unknown fields are refused. The upstream is any server
  * that speaks this route, so the choice of image model stays a deploy setting, not code.
  */
-export async function handleImages(req: Request, caller: string, lane: Upstream, tracker: Tracker): Promise<Response> {
+export async function handleImages(req: Request, caller: string, lane: Upstream, tracker: Tracker, cortex?: Cortex): Promise<Response> {
   const started = Date.now();
   return lane.guard(caller, tracker, started, async () => {
   let input = { hash: '', chars: 0 };
@@ -43,7 +44,12 @@ export async function handleImages(req: Request, caller: string, lane: Upstream,
   if (b.size !== undefined && !(typeof b.size === 'string' && SIZES.has(b.size))) return bad(`size must be one of ${[...SIZES].join(', ')}`);
   if (b.response_format !== undefined && b.response_format !== 'b64_json') return bad('response_format must be b64_json');
   const body = JSON.stringify({ prompt: b.prompt, n: 1, size: b.size ?? '1024x1024', response_format: 'b64_json', model: lane.model });
-  return lane.send('/v1/images/generations', { body, headers: { 'content-type': 'application/json' } }, req, caller, tracker, input, started, validImage);
+  const release = await cortex?.beginImage();
+  try {
+    return await lane.send('/v1/images/generations', { body, headers: { 'content-type': 'application/json' } }, req, caller, tracker, input, started, validImage);
+  } finally {
+    release?.();
+  }
   });
 }
 

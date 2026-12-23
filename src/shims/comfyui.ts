@@ -75,6 +75,9 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     await f(`${base}/interrupt`, opts).catch(() => {});
     await f(`${base}/queue`, { ...opts, body: JSON.stringify({ delete: [id] }) }).catch(() => {});
   };
+  const free = async (): Promise<void> => {
+    await f(`${base}/free`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
+  };
   return async (req) => {
     const { pathname } = new URL(req.url);
     if (pathname === '/health') {
@@ -139,6 +142,8 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
       console.error(`comfyui shim: ${(e as Error).message.slice(0, 160)}`);
       return err(deadline.aborted ? 504 : 502, deadline.aborted ? 'no image before the deadline' : 'ComfyUI did not answer');
     } finally {
+      // Hand the card back: ComfyUI keeps the checkpoint in VRAM otherwise, and the chat model would spill (PET-1209).
+      if (promptId) await free();
       busy = false;
     }
   };

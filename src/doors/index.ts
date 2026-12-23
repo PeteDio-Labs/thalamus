@@ -1,3 +1,4 @@
+import type { Cortex } from '../cortex/cortex';
 import type { Tracker } from '../llm';
 import { EmbeddingsDoor } from './embeddings';
 import { handleImages } from './images';
@@ -56,7 +57,7 @@ export function loadDoors(env: NodeJS.ProcessEnv = process.env, fetchImpl?: type
 }
 
 /** Routes a request to a door. Returns null when the path is no door's, so the app goes on to its other routes. */
-export async function handleDoor(req: Request, pathname: string, doors: Doors, tracker: Tracker): Promise<Response | null> {
+export async function handleDoor(req: Request, pathname: string, doors: Doors, tracker: Tracker, cortex?: Cortex): Promise<Response | null> {
   const door = pathname === '/v1/embeddings' ? doors.embeddings : pathname === '/v1/images/generations' ? doors.images : pathname === '/v1/audio/transcriptions' ? doors.whisper : undefined;
   if (!door) return null;
   // A 405 or 401 reply reaches no model, so it writes no audit record. The caller log is for calls that got past auth.
@@ -64,6 +65,6 @@ export async function handleDoor(req: Request, pathname: string, doors: Doors, t
   const caller = doorCaller(req, doors.tokens);
   if (!caller) return oaiError(401, 'unauthorized');
   if (door === doors.embeddings) return doors.embeddings!.handle(req, caller, tracker);
-  if (door === doors.images) return handleImages(req, caller, doors.images!, tracker);
+  if (door === doors.images) return handleImages(req, caller, doors.images!, tracker, cortex);
   return handleTranscriptions(req, caller, doors.whisper!, tracker);
 }

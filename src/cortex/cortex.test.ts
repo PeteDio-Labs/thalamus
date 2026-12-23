@@ -422,3 +422,39 @@ describe("GET /v1/cortex", () => {
     expect((await get("nope")).status).toBe(401);
   });
 });
+
+describe("an image on the boost card (PET-1209)", () => {
+  test("sends other work to the floor lane, unloads the boost models, and hands the lane back", async () => {
+    const calls: string[] = [];
+    const cortex = new Cortex(
+      [
+        { id: "laptop", url: "http://l:1", role: "boost", models: { short: "m14" } },
+        { id: "3060ti", url: "http://g:1", role: "floor", models: { short: "m8" } },
+      ],
+      {
+        fetchImpl: (async (url: string, init?: RequestInit) => {
+          calls.push(`${url} ${init?.body ?? ""}`);
+          return Response.json(url.endsWith("/api/ps") ? { models: [{ name: "m14" }] } : {});
+        }) as unknown as typeof fetch,
+      },
+    );
+    const lanes = () => cortex.plan("short").map((c) => c.lane.id);
+    expect(lanes()).toEqual(["laptop", "3060ti"]);
+    const release = await cortex.beginImage();
+    expect(lanes()).toEqual(["3060ti"]);
+    expect(calls).toEqual(["http://l:1/api/ps ", 'http://l:1/api/generate {"model":"m14","keep_alive":0}']);
+    release();
+    release();
+    expect(lanes()).toEqual(["laptop", "3060ti"]);
+  });
+
+  test("goes ahead when the boost lane does not answer", async () => {
+    const cortex = new Cortex([{ id: "laptop", url: "http://l:1", role: "boost", models: { short: "m14" } }], {
+      fetchImpl: (async () => {
+        throw new Error("ConnectionRefused");
+      }) as unknown as typeof fetch,
+    });
+    (await cortex.beginImage())();
+    expect(cortex.plan("short")).toHaveLength(1);
+  });
+});
