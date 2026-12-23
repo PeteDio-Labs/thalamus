@@ -8,7 +8,8 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export function gatewayAsk(base: string, token: string, f: Fetch = fetch): Ask {
   const url = `${base.replace(/\/$/, "")}/v1/ask`;
-  return async (req) => {
+  // `/v1/ask` refuses a field it does not know, and the deadline is the service's to set.
+  return async ({ timeoutMs: _, ...req }) => {
     const res = await f(url, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },

@@ -129,7 +129,7 @@ export class Gateway {
         // Requests queued before any of them spent anything all passed the first check, so check again at run time.
         if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), setup.timeoutMs);
+        const timer = setTimeout(() => ac.abort(), req.timeoutMs ?? setup.timeoutMs);
         try {
           const r = await setup.call(req, ac.signal);
           const cacheRead = r.cacheReadTokens ?? 0;
@@ -146,7 +146,7 @@ export class Gateway {
             : e instanceof UsageError
               ? { tokensIn: e.tokensIn, tokensOut: e.tokensOut, cacheReadTokens: e.cacheReadTokens, cacheWriteTokens: e.cacheWriteTokens, costUsd: costUsd(setup, e.tokensIn, e.tokensOut, e.cacheReadTokens, e.cacheWriteTokens) }
               : {};
-          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...((e as { lane?: string }).lane ? { lane: (e as { lane: string }).lane } : {}), ...((e as { hops?: string[] }).hops ? { hops: (e as { hops: string[] }).hops } : {}), ...billed, error: timedOut ? `no answer in ${setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
+          return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...((e as { lane?: string }).lane ? { lane: (e as { lane: string }).lane } : {}), ...((e as { hops?: string[] }).hops ? { hops: (e as { hops: string[] }).hops } : {}), ...billed, error: timedOut ? `no answer in ${req.timeoutMs ?? setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
         }

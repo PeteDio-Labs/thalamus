@@ -37,6 +37,12 @@ describe('gateway', () => {
     expect(tracker.calls()).toHaveLength(1);
   });
 
+  test("a request's own deadline replaces the provider's", async () => {
+    const { g } = mk({ ollama: setup(async (_r, signal) => { await Bun.sleep(60); if (signal.aborted) throw new Error("aborted"); return { text: "x", tokensIn: 1, tokensOut: 1 }; }, { timeoutMs: 20 }) });
+    expect((await g.ask({ caller: "c", provider: "ollama", prompt: "p" })).record.result).toBe("timeout");
+    expect((await g.ask({ caller: "c", provider: "ollama", prompt: "p", timeoutMs: 1000 })).ok).toBe(true);
+  });
+
   test('timeout and error become records, not throws', async () => {
     const { g } = mk({
       ollama: setup((_r, signal) => new Promise((_, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')))), { timeoutMs: 20 }),
