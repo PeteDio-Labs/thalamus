@@ -5,16 +5,21 @@ const token = "n".repeat(32);
 const env = { LLM_PROPOSAL_TOKENS: `n8n=${token}`, SEARCH_URL: "http://s", SEARCH_TOKEN: "k" };
 const chunk = "The nightly backup job runs on pve03 and skips guest 223 since November.";
 const search = async () => Response.json({ hits: [{ id: "vault:b#0", ref: "b", source: "vault", text: chunk }] });
-const draft = { title: "t", summary: "s", risk: "r", rollback: "b", claims: [{ text: "Backups skip guest 223", chunk: "C1", quote: "runs on pve03 and skips guest 223" }], items: [{ name: "n", body: "b", claims: [1] }] };
+const answers = {
+  needs: { needs: [{ result: "explain the backup monitors", subject: "backup", kind: "change" }] },
+  title: { title: "t", summary: "s", risk: "r", rollback: "b", claims: [{ text: "Backups skip guest 223", chunk: "C1", quote: "runs on pve03 and skips guest 223" }] },
+  name: { name: "Explain the backup monitors", body: "b", reads: "", fails_when: "", claims: [1] },
+};
 
 type Gw = Parameters<typeof createProposalRoute>[1];
 function gateway(gate: Promise<void> = Promise.resolve()) {
   const callers: string[] = [];
   const g = {
-    ask: async (q: { caller: string; lane?: string }) => {
+    ask: async (q: { caller: string; lane?: string; jsonSchema: { properties: object } }) => {
+      const step = (["needs", "title", "name"] as const).find((k) => k in q.jsonSchema.properties);
       await gate;
       callers.push(`${q.caller}:${q.lane}`);
-      return { ok: true, text: q.lane === "laptop" ? JSON.stringify(draft) : '{"supported":true,"why":""}', record: { model: q.lane, result: "ok" } };
+      return { ok: true, text: q.lane === "laptop" ? JSON.stringify(answers[step!]) : '{"supported":true,"why":""}', record: { model: q.lane, result: "ok" } };
     },
   } as unknown as Gw;
   return { g, callers };
@@ -28,7 +33,7 @@ describe("proposal route", () => {
     const res = await createProposalRoute(loadProposals(env)!, g, search)(post({ goal }));
     expect(res.status).toBe(200);
     expect(((await res.json()) as { items: unknown[] }).items).toHaveLength(1);
-    expect(callers).toEqual(["n8n:laptop", "n8n:3060ti", "n8n:3060ti"]);
+    expect(callers).toEqual(["n8n:laptop", "n8n:laptop", "n8n:3060ti", "n8n:laptop", "n8n:3060ti"]);
   });
 
   test("refuses a bad token, extra fields and a second run", async () => {
