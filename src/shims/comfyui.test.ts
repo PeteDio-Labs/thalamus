@@ -107,11 +107,9 @@ describe('shim', () => {
 });
 
 test('tells ComfyUI to free the card after an image', async () => {
-  const c = comfy();
-  const seen: string[] = [];
-  const f = (async (u: string, i?: RequestInit) => (seen.push(new URL(u).pathname), c.f(u, i))) as unknown as typeof fetch;
-  const app = createShim({ comfyUrl: 'http://c:8188', workflow: sdxlWorkflow('m'), token: TOK, pollMs: 1, fetchImpl: f });
+  const c = fake();
+  const app = createShim({ comfyUrl: 'http://c:8188', workflow: sdxlWorkflow('m'), token: TOK, pollMs: 1, fetchImpl: c.f });
   const res = await app(new Request('http://shim/v1/images/generations', { method: 'POST', headers: { authorization: `Bearer ${TOK}` }, body: JSON.stringify({ prompt: 'x' }) }));
   expect(res.status).toBe(200);
-  expect(seen.at(-1)).toBe('/free');
+  expect(c.log.at(-1)).toBe('POST /free');
 });
