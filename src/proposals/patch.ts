@@ -6,6 +6,7 @@
  */
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
+import ts from "typescript";
 import type { Ask } from "./check";
 import { SECRETS } from "./secrets";
 
@@ -73,6 +74,27 @@ export function applyEdits(files: Record<string, string>, edits: Edit[]): Record
   return out;
 }
 
+/**
+ * A file that no longer parses is refused before the second GPU sees it. On the first real try the reviewer
+ * passed an edit that added a regex without its slashes (PET-1269). The parser must only read: Bun's
+ * transpiler runs macro imports, so model text would execute there.
+ */
+export function syntaxProblem(path: string, text: string): string | null {
+  const failed = (why: string) => `${path} does not parse after the edits: ${why.slice(0, 120)}`;
+  if (path.endsWith(".json")) {
+    try {
+      JSON.parse(text);
+      return null;
+    } catch (e) {
+      return failed(e instanceof Error ? e.message : String(e));
+    }
+  }
+  if (!/\.(m|c)?[tj]sx?$/.test(path)) return null;
+  const { diagnostics } = ts.transpileModule(text, { fileName: path, reportDiagnostics: true, compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, allowJs: true } });
+  const first = diagnostics?.[0];
+  return first ? failed(ts.flattenDiagnosticMessageText(first.messageText, " ")) : null;
+}
+
 export async function draftPatch(ticket: string, files: Record<string, string>, lanes: { draft: string; check: string }, ask: Ask) {
   const names = Object.keys(files);
   if (!names.length || names.length > MAX_FILES) throw new Error(`give 1 to ${MAX_FILES} files`);
@@ -88,6 +110,11 @@ export async function draftPatch(ticket: string, files: Record<string, string>, 
   }
   if (!Array.isArray(edits)) throw new Error("the draft holds no edit list");
   const changed = applyEdits(files, edits);
+  // A file that did not parse before is not held to it, so a fix to one is still possible.
+  for (const n of names) {
+    const problem = syntaxProblem(n, files[n]!) ? null : syntaxProblem(n, changed[n]!);
+    if (problem) return { ok: false, why: problem, edits, changed };
+  }
   const review = await ask({ lane: lanes.check, system: REVIEW_SYSTEM, prompt: `Ticket: ${ticket}\n\n${edits.map((e) => `In ${e.path}, replace:\n${e.find}\nwith:\n${e.replace}`).join("\n\n")}`, jsonSchema: REVIEW_SCHEMA, numCtx: 8192, maxTokens: 300, priority: 6 });
   let verdict: { ok?: unknown; why?: unknown } = {};
   try {

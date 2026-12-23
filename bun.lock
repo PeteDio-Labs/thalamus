@@ -6,12 +6,12 @@
       "name": "petedio-api-template",
       "dependencies": {
         "kafkajs": "^2.2.4",
+        "typescript": "^5.6.0",
       },
       "devDependencies": {
         "@eslint/js": "^9.0.0",
         "@types/bun": "1.4.4",
         "eslint": "^9.0.0",
-        "typescript": "^5.6.0",
         "typescript-eslint": "^8.0.0",
       },
     },
