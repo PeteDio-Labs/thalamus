@@ -24,7 +24,8 @@ try {
     const r = await tracker.restoreSpend(startedAt);
     console.log(`spend restore: ${r.ok ? `read ${r.examined} records, restored $${r.restoredUsd.toFixed(4)}` : `failed (${r.error}); the cap may undercount this month`}`);
     // A truncated read has already added what it read, so reading again would count it twice.
-    return r.ok || r.examined > 0;
+    // With no Loki URL, a retry cannot help either.
+    return r.ok || r.examined > 0 || r.error === 'no Loki URL';
   };
   if (!(await restore())) void Bun.sleep(2000).then(() => retryUntil(restore, { maxTries: 60 }));
   const callers = parseCallerTokens(process.env.LLM_CALLER_TOKENS);
