@@ -118,3 +118,34 @@ test("a claim that names the wrong source is pointed at the one holding its quot
   expect(cite(claim("9", "The fence"), chunks).chunk).toBe("9"); // too short to place
   expect(draftSchema(chunks).properties.claims.items.properties.chunk as unknown).toEqual({ type: "string", enum: ["C1", "C2"] });
 });
+
+test("a misnumbered claim its quoted source does not support is still held", async () => {
+  const chunks = [
+    { id: "C1", ref: "a", text: "Restart the container with pct reboot 224." },
+    { id: "C2", ref: "b", text: "Run the play twice and read changed=0." },
+    { id: "C3", ref: "c", text: "The egress rules survive a reboot of LXC 224." },
+  ];
+  // The draft numbers its sources like claims: "1" and "2" name no source.
+  const draft = {
+    title: "t", summary: "s", risk: "r", rollback: "b",
+    claims: [
+      { text: "The egress rules survive a reboot of LXC 224.", chunk: "1", quote: "Run the play twice and read changed=0." },
+      { text: "A second source says so.", chunk: "3", quote: "This sentence appears in no source at all." },
+    ],
+    items: [{ name: "n1", body: "x", claims: [1] }, { name: "n2", body: "y", claims: [2] }],
+  };
+  const judged: string[] = [];
+  const ask: Ask = async (r) => {
+    if (r.lane === "d") return { text: JSON.stringify(draft), model: "d" };
+    judged.push(r.prompt);
+    // A judge that reads what it is given: yes only if the source itself states the claim.
+    const [source, claim] = [/<source[^>]*>\n([\s\S]*?)\n<\/source>/.exec(r.prompt)?.[1] ?? "", /Claim: (.*)/.exec(r.prompt)?.[1] ?? ""];
+    return { text: JSON.stringify({ supported: source.includes(claim), why: "read" }), model: "c" };
+  };
+  const out = await propose("goal", chunks, { draft: "d", check: "c" }, ask);
+  expect(out.verdicts.map((v) => v.passed)).toEqual([false, false]);
+  expect(out.verdicts[0]!.claim.chunk).toBe("C2"); // placed by its quote, not by its number
+  expect(judged).toHaveLength(1); // the quote found nowhere never reaches the judge
+  expect(out.items).toEqual([]);
+  expect(out.held).toHaveLength(2);
+});
