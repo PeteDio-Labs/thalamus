@@ -50,8 +50,8 @@ Each step is its own pull request and can stop at any point.
 | Step 3 switch values | A change to host variables in `petedio-iac`, which applies on a tap. |
 | Step 5 | Pedro's yes, because it removes a route. |
 
-## Not checked
+## What I checked and what I did not
 
-- Whether any caller besides Reflex and Pulse uses `/v1/chat`. Step 5 depends on that search.
-- Whether Reflex or Pulse streams. The Reflex client I read does not, and step 2 leaves streaming out.
-- Whether Qwen Code or another coding CLI would also hold a caller token. Today it holds only a coder token.
+- I searched `reflex`, `hippocampus`, `petedio-search`, `petedio-media-control` and `petedio-workspace` for `/v1/chat`. Only `reflex` calls it: `src/clients/llmGateway.ts`, and `src/review-replay/run.ts`. I did not search `petedio-iac`, the Mac or other hosts, so step 5 needs the `route` field from step 1 as the real proof.
+- The Reflex client has no streaming code, so step 2 leaves streaming out.
+- I did not check whether a coding CLI would also hold a caller token. Today it holds only a coder token.
