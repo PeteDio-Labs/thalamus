@@ -109,7 +109,8 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     try {
       const [w, h] = size.split('x').map(Number) as [number, number];
       const graph = fill(o.workflow, { prompt: b.prompt, width: w, height: h, seed: Math.floor(Math.random() * 2 ** 32) });
-      const q = await f(`${base}/prompt`, { method: 'POST', redirect: 'error', signal: deadline, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph }) });
+      // Its own signal: a hang-up mid-submit must not lose the id of a job ComfyUI has already accepted.
+      const q = await f(`${base}/prompt`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph }) });
       if (!q.ok) return err(502, 'ComfyUI refused the workflow');
       promptId = ((await q.json()) as { prompt_id?: string }).prompt_id;
       if (!promptId || !/^[\w-]{8,64}$/.test(promptId)) return err(502, 'ComfyUI sent no prompt id');
