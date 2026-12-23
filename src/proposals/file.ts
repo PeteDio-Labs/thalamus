@@ -25,12 +25,13 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const line = (s: string, max: number) => s.replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, max);
 
 export function toIntents(r: Result, now: Date): Intent[] {
-  if (!r.passed || !r.items.length) throw new Error("no ticket passed the fact check, so there is nothing to file");
+  if (!r.items.length) throw new Error("no ticket passed the fact check, so there is nothing to file");
   if (r.items.length > MAX_ITEMS) throw new Error(`${r.items.length} tickets passed; file at most ${MAX_ITEMS}`);
   const claims = (ns: number[]) =>
     `<ul>${ns.map((n) => r.verdicts[n - 1]!.claim).map((c) => `<li>${esc(c.text)} <code>${esc(c.quote)}</code></li>`).join("")}</ul>`;
   // Raw strings, not JSON: escaping would hide a quoted value from the patterns.
-  const texts = [r.draft.title, r.draft.summary, r.draft.risk, r.draft.rollback, ...r.items.flatMap((i) => [i.name, i.body]), ...r.verdicts.flatMap((v) => [v.claim.text, v.claim.quote])];
+  const unmet = (r.needs ?? []).filter((n) => !n.met).map((n) => n.result);
+  const texts = [...unmet, r.draft.title, r.draft.summary, r.draft.risk, r.draft.rollback, ...r.items.flatMap((i) => [i.name, i.body]), ...r.verdicts.flatMap((v) => [v.claim.text, v.claim.quote])];
   if (texts.some((t) => SECRETS.some((p) => p.test(t)))) throw new Error("the proposal holds text shaped like a secret, so nothing is filed");
   // The same proposal gives the same ids, and the desk refuses a reused id, so a rerun cannot file twice.
   const run = createHash("sha256").update(JSON.stringify([r.draft.title, r.items])).digest("hex").slice(0, 10);
@@ -48,7 +49,8 @@ export function toIntents(r: Result, now: Date): Intent[] {
     0,
     line(`Epic: GPU draft: ${r.draft.title}`, 200),
     `${note}<p>${esc(r.draft.summary)}</p><p>Risk: ${esc(r.draft.risk)}</p><p>Rollback: ${esc(r.draft.rollback)}</p>` +
-      `<p>Tickets:</p><ul>${r.items.map((i) => `<li>${esc(i.name)}</li>`).join("")}</ul>`,
+      `<p>Tickets:</p><ul>${r.items.map((i) => `<li>${esc(i.name)}</li>`).join("")}</ul>` +
+      (unmet.length ? `<p><b>No ticket does this yet:</b></p><ul>${unmet.map((u) => `<li>${esc(u)}</li>`).join("")}</ul>` : ""),
   );
   // The desk drains in file-name order within one timestamp, so the epic (-0) exists before its items.
   return [epic, ...r.items.map((i, n) => make(n + 1, line(`GPU draft: ${i.name}`, 200), `${note}<p>${esc(i.body)}</p><p>Based on:</p>${claims(i.claims)}`, epic.id))];

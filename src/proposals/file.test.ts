@@ -26,6 +26,11 @@ describe("filer", () => {
     expect(out.slice(1).every((i) => i.fields.parent === `intent:${out[0]!.id}`)).toBe(true);
   });
 
+  test("files the kept tickets and names what no ticket does", () => {
+    const [epic] = toIntents({ ...result, passed: false, needs: [{ result: "a <check>", met: false }, { result: "done", met: true }] }, new Date(0));
+    expect(epic!.fields.description_html).toContain("No ticket does this yet:</b></p><ul><li>a &lt;check&gt;</li></ul>");
+  });
+
   test("the same proposal gives the same ids", () => {
     expect(toIntents(result, new Date(0))[0]!.id).toBe(toIntents(result, new Date())[0]!.id);
   });

@@ -73,8 +73,19 @@ describe("planning machine", () => {
   test("refuses one lane for both jobs, and a goal that asks too much or nothing", async () => {
     expect(plan(goal, { draft: "a", check: "a" }, fake([]))).rejects.toThrow("different lanes");
     expect(() => readNeeds('{"needs":[]}')).toThrow("could not be split");
-    expect(() => readNeeds(JSON.stringify({ needs: Array(5).fill(needs[0]) }))).toThrow("at most 4");
+    expect(() => readNeeds(JSON.stringify({ needs: Array(7).fill(needs[0]) }))).toThrow("at most 6");
   });
+});
+
+test("a run past its time limit fails whole", async () => {
+  let t = 0;
+  const f = fake([start, goodCheck]);
+  expect(plan(plain, lanes, { ...f, now: () => (t += 60_000) })).rejects.toThrow("time limit");
+});
+
+test("a subject the goal never says is refused", () => {
+  expect(() => readNeeds(JSON.stringify({ needs: [{ result: "x", subject: "the", kind: "change" }] }), goal)).toThrow("could not be split");
+  expect(() => readNeeds(JSON.stringify({ needs: [{ result: "x", subject: "postgres", kind: "change" }] }), goal)).toThrow("could not be split");
 });
 
 describe("gate", () => {
@@ -87,6 +98,7 @@ describe("gate", () => {
     expect(refusal(goodCheck, check, verdicts, "", [goodCheck.reads])).toContain("same thing");
     expect(refusal({ ...goodCheck, body: "Run it on 192.168.50.99." }, check, verdicts, "LXC 224", [])).toContain("192");
     expect(refusal({ ...goodCheck, body: "Run it on LXC 224." }, check, verdicts, "LXC 224", [])).toBeNull();
+    expect(refusal({ ...goodCheck, body: "Run it on LXC 22." }, check, verdicts, "LXC 224", [])).toContain("22");
     expect(refusal({ ...goodCheck, claims: [7] }, check, verdicts, "", [])).toContain("does not exist");
     expect(refusal({ ...start, name: "x", body: "y" }, needs[0]!, verdicts, "", [])).toContain('does not name "n8n"');
   });

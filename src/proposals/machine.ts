@@ -29,8 +29,10 @@ export interface Ticket {
 }
 
 /** Each need costs up to four model calls, so a goal that asks for more is two goals. */
-export const MAX_NEEDS = 4;
+export const MAX_NEEDS = 6;
 export const MAX_REWRITES = 1;
+/** A whole run. The n8n request gives up at 300 s, and a run that goes on holds both GPUs. */
+export const RUN_MS = 280_000;
 
 /** The same limits as the claim draft, for the two smaller drafting steps (PET-1268). */
 const SHORT = { numCtx: 8192, maxTokens: 500, priority: 5, timeoutMs: 180_000 };
@@ -70,6 +72,8 @@ export function readNeeds(text: string, goal = ""): Need[] {
   let needs = json(text)?.needs as Need[];
   const ok = Array.isArray(needs) && needs.every((n: Need) => typeof n?.result === "string" && typeof n.subject === "string" && (n.kind === "change" || n.kind === "check"));
   if (!ok || !needs.length) throw new Error("the goal could not be split into the things it asks for");
+  // A subject the goal never says would let the gate match on any word the model liked.
+  if (goal && !needs.every((n) => names(goal, n.subject))) throw new Error("the goal could not be split into the things it asks for");
   needs = withChecks(goal, needs);
   const count = needs.length;
   if (count > MAX_NEEDS) throw new Error(`the goal asks for ${count} things; split it into goals of at most ${MAX_NEEDS}`);
@@ -95,8 +99,13 @@ export function interleave(lists: Source[][]): Source[] {
   return out;
 }
 
-const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
-const names = (text: string, subject: string) => words(subject).some((w) => text.toLowerCase().includes(w));
+const FILLER = new Set(["a", "an", "and", "the", "of", "on", "to", "in", "it", "is", "be", "its", "for", "with", "that", "check"]);
+const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !FILLER.has(w));
+/** Whole words only, so "api" is not found in "rapid". A hyphen or an underscore ends a word. */
+const names = (text: string, subject: string) => {
+  const have = new Set(words(text));
+  return words(subject).some((w) => have.has(w));
+};
 
 /** The checks that need no model. Returns why the ticket is refused, or null. */
 export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: string, otherReads: string[]): string | null {
@@ -112,7 +121,8 @@ export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: strin
     if (/^\s*(verify|check|confirm)\b/i.test(t.body)) return "only checks; a change task has to change something";
   }
   // A number of two or more digits (a host, an address, a port) has to come from the claims or the goal.
-  const made = `${t.name} ${t.body} ${t.reads} ${t.fails_when}`.match(/\d{2,}/g)?.find((n) => !known.includes(n));
+  const stated = new Set(known.match(/\d+/g));
+  const made = `${t.name} ${t.body} ${t.reads} ${t.fails_when}`.match(/\d{2,}/g)?.find((n) => !stated.has(n));
   return made ? `states the number ${made}, which no claim or goal states` : null;
 }
 
@@ -127,10 +137,17 @@ export interface Deps {
   search: (query: string) => Promise<Source[]>;
   /** Sources the caller read itself. They go in the pack first. */
   extra?: Source[];
+  now?: () => number;
 }
 
-export async function plan(goal: string, lanes: { draft: string; check: string }, { ask, search, extra = [] }: Deps): Promise<Plan> {
+export async function plan(goal: string, lanes: { draft: string; check: string }, { ask: call, search, extra = [], now = Date.now }: Deps): Promise<Plan> {
   if (lanes.draft === lanes.check) throw new Error("draft and check need different lanes, or a model grades itself");
+  const end = now() + RUN_MS;
+  const late = () => now() >= end;
+  const ask: Ask = async (q) => {
+    if (late()) throw new Error("the run passed its time limit");
+    return call(q);
+  };
 
   // frame
   const framed = await ask({ lane: lanes.draft, system: STEP.frame, prompt: `Goal: ${goal}`, jsonSchema: NEEDS_SCHEMA, ...SHORT });
@@ -169,7 +186,7 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
       why = refusal(ticket, need, verdicts, known, reads);
       if (why !== null) continue;
       const cited = ticket.claims.map((n) => `- ${verdicts[n - 1]!.claim.text}`).join("\n");
-      const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}\n${ticket.reads}`, lanes.check, reply.model, ask);
+      const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}\n${ticket.reads}\n${ticket.fails_when}`, lanes.check, reply.model, ask);
       why = r.passed ? null : r.why || "the judge rejected the ticket text";
     }
     const how = ticket?.reads ? `\nReads: ${ticket.reads}. Fails when: ${ticket.fails_when}.` : "";
@@ -180,6 +197,8 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
     } else held.push({ ...item, why });
     draft.items.push(item);
   }
+  // A judge that was refused for time reads as a failed claim or ticket, so say what happened.
+  if (late()) throw new Error("the run passed its time limit");
   const met = needs.map((n, i) => ({ ...n, met: items.includes(draft.items[i]!) }));
   return { draft, verdicts, items, held, passed: met.every((n) => n.met), needs: met, sources: chunks };
 }

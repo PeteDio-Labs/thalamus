@@ -93,7 +93,7 @@ LLM_URL=http://127.0.0.1:3100 LLM_CALLER_TOKEN=... SEARCH_URL=http://192.168.50.
   bun run propose -- --goal "Cut alert noise from the backup job" --out proposal.json
 ```
 
-`LLM_CALLER_TOKEN` is a `proposals=` entry in `LLM_CALLER_TOKENS`. `PROMETHEUS_URL` is needed with `--prom`. `--draft-lane` defaults to `laptop` and `--check-lane` to `3060ti`, and the two must differ. The command exits 1 when no ticket survives.
+`LLM_CALLER_TOKEN` is a `proposals=` entry in `LLM_CALLER_TOKENS`. `PROMETHEUS_URL` is needed with `--prom`. `--draft-lane` defaults to `laptop` and `--check-lane` to `3060ti`, and the two must differ. The command exits 1 when something the goal asks has no kept ticket. `file-proposal` still files the kept ones, and the epic names what is missing.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

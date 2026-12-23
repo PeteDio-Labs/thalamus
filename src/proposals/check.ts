@@ -161,6 +161,8 @@ export async function judge(claim: Claim, chunks: Chunk[], lane: string, drafter
 export type Held = Item & { why: string };
 
 export interface Result {
+  /** What the goal asked, and whether a kept ticket meets each one. */
+  needs?: Array<{ result: string; met: boolean }>;
   draft: Draft;
   verdicts: Verdict[];
   /** Tickets whose cited claims all passed and whose own text the judge accepted. The others are held back. */

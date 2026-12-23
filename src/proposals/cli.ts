@@ -1,6 +1,6 @@
 /**
  * Runs the proposal pipeline by hand: `bun run propose -- --goal "..." --query "..." [--prom <promql>] [--file path]`.
- * Writes the result as JSON and files nothing. Exits 1 when no ticket survives the fact check.
+ * Writes the result as JSON and files nothing. Exits 1 when something the goal asks has no kept ticket.
  */
 import { parseArgs } from "node:util";
 import { gatewayAsk } from "./gateway-ask";
