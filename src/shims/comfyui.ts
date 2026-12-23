@@ -104,7 +104,8 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     if (busy) return err(429, 'the GPU is running another image');
     busy = true;
     let promptId: string | undefined;
-    const deadline = AbortSignal.timeout(o.timeoutMs ?? 240_000);
+    // A caller that hangs up ends the job too: the gateway gives the card back to chat as soon as it stops waiting.
+    const deadline = AbortSignal.any([req.signal, AbortSignal.timeout(o.timeoutMs ?? 240_000)]);
     try {
       const [w, h] = size.split('x').map(Number) as [number, number];
       const graph = fill(o.workflow, { prompt: b.prompt, width: w, height: h, seed: Math.floor(Math.random() * 2 ** 32) });

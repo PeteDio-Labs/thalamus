@@ -434,16 +434,23 @@ describe("an image on the boost card (PET-1209)", () => {
       {
         fetchImpl: (async (url: string, init?: RequestInit) => {
           calls.push(`${url} ${init?.body ?? ""}`);
-          return Response.json(url.endsWith("/api/ps") ? { models: [{ name: "m14" }] } : {});
+          const loaded = calls.some((c) => c.includes("/api/generate")) ? [] : [{ name: "m14" }];
+          return Response.json(url.endsWith("/api/ps") ? { models: loaded } : {});
         }) as unknown as typeof fetch,
       },
     );
     const lanes = () => cortex.plan("short").map((c) => c.lane.id);
     expect(lanes()).toEqual(["laptop", "3060ti"]);
-    const release = await cortex.beginImage();
+    const release = await cortex.beginImage(1000, 1);
+    let waited = false;
+    const pinned = cortex.cardFree("laptop").then(() => (waited = true));
+    await cortex.cardFree("3060ti");
+    expect(waited).toBe(false);
     expect(lanes()).toEqual(["3060ti"]);
-    expect(calls).toEqual(["http://l:1/api/ps ", 'http://l:1/api/generate {"model":"m14","keep_alive":0}']);
+    expect(calls).toEqual(["http://l:1/api/ps ", 'http://l:1/api/generate {"model":"m14","keep_alive":0}', "http://l:1/api/ps "]);
     release();
+    await pinned;
+    expect(waited).toBe(true);
     release();
     expect(lanes()).toEqual(["laptop", "3060ti"]);
   });

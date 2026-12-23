@@ -113,3 +113,14 @@ test('tells ComfyUI to free the card after an image', async () => {
   expect(res.status).toBe(200);
   expect(c.log.at(-1)).toBe('POST /free');
 });
+
+test('a caller that hangs up stops the job and frees the card', async () => {
+  const c = fake(1000);
+  const app = createShim({ comfyUrl: 'http://c:8188', workflow: sdxlWorkflow('m'), token: TOK, pollMs: 1, fetchImpl: c.f });
+  const gone = new AbortController();
+  const res = app(new Request('http://shim/v1/images/generations', { method: 'POST', signal: gone.signal, headers: { authorization: `Bearer ${TOK}` }, body: JSON.stringify({ prompt: 'x' }) }));
+  setTimeout(() => gone.abort(), 20);
+  expect((await res).status).toBeGreaterThanOrEqual(500);
+  expect(c.log).toContain('POST /interrupt');
+  expect(c.log.at(-1)).toBe('POST /free');
+});
