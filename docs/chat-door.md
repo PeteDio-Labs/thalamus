@@ -10,7 +10,7 @@ Status: option A chosen by the coordinator on 2026-12-23, for PET-1074. Option B
 |---|---|---|
 | Shape | Ollama messages, tools and `format` | OpenAI chat completions, streaming included |
 | Token | A per-caller token from `LLM_CALLER_TOKENS`, or the shared token | A coder token from `LLM_CODER_TOKENS` |
-| Model | Cortex plans the lane from the job class | Always the coder lane |
+| Model | Cortex plans the lane | Always the coder lane |
 | Side effect | None | Every request opens or renews the coding lease |
 | Caller | Reflex and Pulse, through `src/clients/llmGateway.ts` in `reflex` | Coding CLIs such as Qwen Code |
 
@@ -45,7 +45,7 @@ Each step is its own pull request and can stop at any point.
 | Item | Needs |
 |---|---|
 | This note | Nothing. It is documentation. |
-| Choosing A or B | Pedro's yes: it changes PET-1074's goal. |
+| Choosing A or B | Done: the coordinator chose A. Pedro can change it. |
 | Steps 1 and 2 reaching the lab | A deploy of the gateway on 237 through `petedio-iac`, which Pedro runs. |
 | Step 3 switch values | A change to host variables in `petedio-iac`, which applies on a tap. |
 | Step 5 | Pedro's yes, because it removes a route. |
