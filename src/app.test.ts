@@ -169,6 +169,12 @@ describe("llm routes", () => {
     expect(r.status).toBe(502);
     expect(((await r.json()) as { record: { error: string } }).record.error).toContain("not configured");
   });
+  test("/v1/usage returns the totals to a bearer and nothing without one", async () => {
+    const usage = (auth: string) => mk()(new Request("http://x/v1/usage", { headers: { authorization: auth } }));
+    expect((await usage("Bearer no")).status).toBe(401);
+    const r = await usage("Bearer tok");
+    expect(await r.json()).toMatchObject({ capUsd: 100, hostedSpendUsd: 0, remainingUsd: 100 });
+  });
   test("usage reports the latest link status", async () => {
     const tracker = new Tracker({ line: () => {} });
     const gateway = new Gateway({ tracker, hostedMonthlyCapUsd: 100, providers: {} });

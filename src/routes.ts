@@ -2,7 +2,7 @@ import { identify, type CallerAuth, type Identity } from "./callers";
 import { traceFrom, traceHeaders } from "./trace";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
 import { callId, sha } from "./llm/tracker";
-import type { CallRecord } from "./llm/types";
+import { HOSTED, type CallRecord } from "./llm/types";
 import type { Cortex, Override } from "./cortex/cortex";
 import type { CoderAuth } from "./cortex/openai";
 import { JOB_NAME } from "./jobs";
@@ -282,4 +282,16 @@ export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
   };
   const fresh = llm.tracker.record(r);
   return Response.json({ ok: true, id: r.id, duplicate: !fresh }, { status: fresh ? 201 : 200 });
+}
+
+/**
+ * GET /v1/usage (PET-1194). This month's hosted spend against the cap, for a caller that decides what to do with
+ * the remainder. Same bearer as /v1/ask. It returns totals only: no calls, no callers, no text. A running
+ * batch's reservation counts as spent.
+ */
+export function handleUsage(req: Request, llm: Llm): Response {
+  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const now = new Date();
+  const spent = llm.tracker.monthSpend(HOSTED, now);
+  return Response.json({ month: now.toISOString().slice(0, 7), capUsd: llm.capUsd, hostedSpendUsd: spent, remainingUsd: Math.max(0, llm.capUsd - spent) });
 }

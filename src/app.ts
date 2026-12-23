@@ -2,7 +2,7 @@ import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
 import { DISABLED, type EmitterStats } from "./llm/emitter";
 import { JOB_CLASSES } from "./jobs";
-import { handleAsk, handleBatch, handleChat, handleCortexStatus, handleMode, handleRecord, type Llm } from "./routes";
+import { handleAsk, handleBatch, handleChat, handleCortexStatus, handleMode, handleRecord, handleUsage, type Llm } from "./routes";
 import { handleCompletions } from "./cortex/openai";
 import { handleDoor, type Doors } from "./doors";
 
@@ -80,6 +80,8 @@ export function createApp({ verifier, checks = {}, info = {}, llm, doors, propos
 
     // A model call that ran elsewhere (Codex on 248) writes its audit record here. Same bearer as /v1/ask.
     if (llm && pathname === "/v1/record" && req.method === "POST") return handleRecord(req, llm);
+
+    if (llm && pathname === "/v1/usage" && req.method === "GET") return handleUsage(req, llm);
 
     // The coding door (Cortex): OpenAI-shaped, with its own per-caller bearer, for Qwen Code and similar CLIs.
     if (llm?.cortex && llm.coderAuth && pathname === "/v1/chat/completions" && req.method === "POST") return handleCompletions(req, llm.cortex, llm.tracker, llm.coderAuth, fetchImpl, coderIdleMs, coderTotalMs);
