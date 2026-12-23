@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { judge, propose, quoteProblem, type Ask } from "./check";
+import { cite, draftSchema, judge, propose, quoteProblem, type Ask } from "./check";
 import { gatewayAsk } from "./gateway-ask";
 import { PACK_CHARS, PACK_CHUNKS, pack, prometheus, recall, recallMode, split } from "./pack";
 
@@ -107,4 +107,14 @@ describe("fact check", () => {
     const ask = gatewayAsk("http://t", "k", async () => Response.json({ ok: false, record: { result: "timeout" } }, { status: 502 }));
     expect(ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, numCtx: 4096, maxTokens: 1, priority: 5 })).rejects.toThrow("timeout");
   });
+});
+
+test("a claim that names the wrong source is pointed at the one holding its quote, and no other", () => {
+  const chunks = [{ id: "C1", ref: "a", text: "The fence rejects private addresses from the container." }, { id: "C2", ref: "b", text: "Run the play twice and read changed=0." }];
+  const claim = (chunk: string, quote: string) => ({ text: "t", chunk, quote });
+  expect(cite(claim("2", chunks[0]!.text), chunks).chunk).toBe("C1");
+  expect(cite(claim("C1", chunks[1]!.text), chunks).chunk).toBe("C2");
+  expect(cite(claim("3", "This sentence is in no source at all."), chunks).chunk).toBe("3");
+  expect(cite(claim("9", "The fence"), chunks).chunk).toBe("9"); // too short to place
+  expect(draftSchema(chunks).properties.claims.items.properties.chunk as unknown).toEqual({ type: "string", enum: ["C1", "C2"] });
 });
