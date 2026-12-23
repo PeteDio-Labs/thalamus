@@ -75,6 +75,9 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     await f(`${base}/interrupt`, opts).catch(() => {});
     await f(`${base}/queue`, { ...opts, body: JSON.stringify({ delete: [id] }) }).catch(() => {});
   };
+  const free = async (): Promise<void> => {
+    await f(`${base}/free`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
+  };
   return async (req) => {
     const { pathname } = new URL(req.url);
     if (pathname === '/health') {
@@ -101,7 +104,8 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
     if (busy) return err(429, 'the GPU is running another image');
     busy = true;
     let promptId: string | undefined;
-    const deadline = AbortSignal.timeout(o.timeoutMs ?? 240_000);
+    // A caller that hangs up ends the job too: the gateway gives the card back to chat as soon as it stops waiting.
+    const deadline = AbortSignal.any([req.signal, AbortSignal.timeout(o.timeoutMs ?? 240_000)]);
     try {
       const [w, h] = size.split('x').map(Number) as [number, number];
       const graph = fill(o.workflow, { prompt: b.prompt, width: w, height: h, seed: Math.floor(Math.random() * 2 ** 32) });
@@ -139,6 +143,8 @@ export function createShim(o: ShimOptions): (req: Request) => Promise<Response> 
       console.error(`comfyui shim: ${(e as Error).message.slice(0, 160)}`);
       return err(deadline.aborted ? 504 : 502, deadline.aborted ? 'no image before the deadline' : 'ComfyUI did not answer');
     } finally {
+      // Hand the card back: ComfyUI keeps the checkpoint in VRAM otherwise, and the chat model would spill (PET-1209).
+      if (promptId) await free();
       busy = false;
     }
   };

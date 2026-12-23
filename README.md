@@ -71,7 +71,7 @@ ComfyUI speaks its own graph API, not `POST /v1/images/generations`, so the imag
 | `COMFY_CHECKPOINT` | The SDXL checkpoint file name. The built-in workflow is SDXL text to image. |
 | `COMFY_WORKFLOW_FILE` | An API-format workflow for another model, such as FLUX.1 schnell. It uses `{{prompt}}`, `{{width}}`, `{{height}}` and `{{seed}}`, and the shim refuses a file with no `{{prompt}}`. |
 
-Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports whether ComfyUI answers. One image runs at a time, and a second request gets 429. The deadline is 240 s, and a timed-out job is interrupted and dropped from ComfyUI's queue. The model, the workflow and the checkpoint wait on PET-1209's GPU test on Otto, and nothing here has run against a real ComfyUI.
+Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports whether ComfyUI answers. One image runs at a time, and a second request gets 429. The deadline is 240 s, and a timed-out job is interrupted and dropped from ComfyUI's queue. The model, the workflow and the checkpoint wait on PET-1209's GPU test on Otto, and nothing here has run against a real ComfyUI. After each image the shim asks ComfyUI to unload its models, and while an image runs the gateway sends other work to the floor lane and asks the boost lane to drop its models.
 
 ### Change proposals (`src/proposals/`, `CHG-0031`)
 
