@@ -1,8 +1,8 @@
 # Moving callers off `/v1/chat`
 
-Status: proposal for PET-1074. No code changes with this note.
+Status: option A chosen by the coordinator on 2026-12-23, for PET-1074. Option B stays written down as the alternative. No code changes with this note.
 
-**Answer first.** Do not repoint Reflex and Pulse at `/v1/chat/completions` as the item title says. That route is the coder door, and a call to it runs on the coder model and opens a coding lease. I recommend keeping `/v1/chat` as the lab's own door and rewording PET-1074 to match. If Pedro wants one OpenAI-shaped door, the steps below do it without a flag day.
+**Answer first.** Do not repoint Reflex and Pulse at `/v1/chat/completions` as the item title says. That route is the coder door, and a call to it runs on the coder model and opens a coding lease. The coordinator chose to keep `/v1/chat` as the lab's own door and to reword PET-1074 to match. If Pedro wants one OpenAI-shaped door later, the steps below do it without a flag day.
 
 ## What each route does today
 
@@ -18,11 +18,11 @@ The coding lease moves Reflex and Pulse traffic to the floor lane while the code
 
 ## Options
 
-**A. Keep `/v1/chat` (recommended).** It already carries per-caller tokens, job classes, `idempotent` and the JSON schema in `format`. Reword PET-1074 to "document `/v1/chat` as the lab door and keep the coder door separate". Nothing to deploy.
+**A. Keep `/v1/chat` (chosen).** It already carries per-caller tokens, job classes, `idempotent` and the JSON schema in `format`. Reword PET-1074 to "document `/v1/chat` as the lab door and keep the coder door separate". Nothing to deploy.
 
-**B. One OpenAI-shaped door.** `/v1/chat/completions` picks its path from the token. A coder token takes the coder path as today. A caller token takes a general path that plans the lane like `/v1/chat` does. Then Reflex and Pulse move, and `/v1/chat` goes.
+**B. One OpenAI-shaped door (alternative, not chosen).** `/v1/chat/completions` picks its path from the token. A coder token takes the coder path as today. A caller token takes a general path that plans the lane like `/v1/chat` does. Then Reflex and Pulse move, and `/v1/chat` goes.
 
-## Steps for option B
+## Steps for option B (not started)
 
 Each step is its own pull request and can stop at any point.
 
