@@ -12,7 +12,8 @@ export function cortexProvider(cortex: Cortex, fetchImpl: typeof fetch = fetch):
   return async (req, signal) => {
     const chars = req.chat ? JSON.stringify(req.chat.messages).length : req.prompt.length + (req.system?.length ?? 0);
     const need = needFor(chars, req.chat?.numCtx ?? req.numCtx);
-    if (req.lane) await cortex.cardFree(req.lane, signal);
+    // Refused at once: waiting here would hold one of the gateway's queue slots for the whole image (PET-1209).
+    if (req.lane && cortex.imagingOn(req.lane)) throw new Error(`cortex lane ${req.lane.slice(0, 40)} is making an image; try again shortly`);
     const all = req.lane ? cortex.plan(need).filter((p) => p.lane.id === req.lane) : cortex.plan(need);
     // Same tier first, idle lanes ahead of busy ones within it (the order the pool gave).
     const plan = req.lane ? all : all.map((p, i) => ({ p, i })).sort((a, b) => (a.p.lane.role === b.p.lane.role && cortex.health.get(a.p.lane.id)?.up === cortex.health.get(b.p.lane.id)?.up ? (busy.get(a.p.lane.id) ?? 0) - (busy.get(b.p.lane.id) ?? 0) : 0) || a.i - b.i).map((x) => x.p);

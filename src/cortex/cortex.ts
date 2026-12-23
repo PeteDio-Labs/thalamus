@@ -89,7 +89,6 @@ export class Cortex {
   private leaseUntil = 0;
   private inflight = 0;
   private imaging = 0;
-  private imageWaiters = new Set<() => void>();
   private override: { mode: Mode; until: number } | null = null;
   private lastMode: Mode = 'normal';
   private now: () => number;
@@ -124,14 +123,13 @@ export class Cortex {
    * a lane that does not answer keeps them, and the image then spills. A coder request is not held back. Ollama drops
    * a model only when its running request ends, so this waits up to `waitMs` for the lane to report none loaded.
    */
-  async beginImage(waitMs = 30_000, pollMs = 500): Promise<() => void> {
+  async beginImage(waitMs = 10_000, pollMs = 500): Promise<() => void> {
     this.imaging++;
     let done = false;
     const release = () => {
       if (done) return;
       done = true;
       this.imaging--;
-      if (this.imaging === 0) for (const wake of [...this.imageWaiters]) wake();
     };
     await Promise.all(this.lanes.filter((l) => l.role === 'boost').map((l) => this.unloadAll(l.url, Date.now() + waitMs, pollMs)));
     return release;
@@ -155,23 +153,9 @@ export class Cortex {
     }
   }
 
-  /** A request pinned to the boost card waits here while an image holds it, up to the request's own deadline. */
-  async cardFree(laneId: string, signal?: AbortSignal): Promise<void> {
-    if (this.imaging === 0 || !this.lanes.some((l) => l.id === laneId && l.role === 'boost')) return;
-    await new Promise<void>((resolve, reject) => {
-      const done = () => {
-        this.imageWaiters.delete(done);
-        signal?.removeEventListener('abort', gone);
-        resolve();
-      };
-      const gone = () => {
-        this.imageWaiters.delete(done);
-        reject(signal!.reason);
-      };
-      if (signal?.aborted) return reject(signal.reason);
-      this.imageWaiters.add(done);
-      signal?.addEventListener('abort', gone, { once: true });
-    });
+  /** True while an image holds this lane's card. A request pinned there is refused rather than queued behind the image. */
+  imagingOn(laneId: string): boolean {
+    return this.imaging > 0 && this.lanes.some((l) => l.id === laneId && l.role === 'boost');
   }
 
   get coderInflight(): number {

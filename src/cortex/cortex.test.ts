@@ -442,15 +442,13 @@ describe("an image on the boost card (PET-1209)", () => {
     const lanes = () => cortex.plan("short").map((c) => c.lane.id);
     expect(lanes()).toEqual(["laptop", "3060ti"]);
     const release = await cortex.beginImage(1000, 1);
-    let waited = false;
-    const pinned = cortex.cardFree("laptop").then(() => (waited = true));
-    await cortex.cardFree("3060ti");
-    expect(waited).toBe(false);
+    expect(cortex.imagingOn("laptop")).toBe(true);
+    expect(cortex.imagingOn("3060ti")).toBe(false);
     expect(lanes()).toEqual(["3060ti"]);
     expect(calls).toEqual(["http://l:1/api/ps ", 'http://l:1/api/generate {"model":"m14","keep_alive":0}', "http://l:1/api/ps "]);
     release();
-    await pinned;
-    expect(waited).toBe(true);
+
+    expect(cortex.imagingOn("laptop")).toBe(false);
     release();
     expect(lanes()).toEqual(["laptop", "3060ti"]);
   });
