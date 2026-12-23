@@ -70,7 +70,9 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
   if (b.provider !== "ollama" && b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be ollama, haiku, sonnet or opus" }, { status: 400 });
-  if (typeof b.prompt !== "string" || !b.prompt || b.prompt.length > 20_000) return Response.json({ error: "prompt must be 1-20000 chars" }, { status: 400 });
+  // A local model costs nothing per token, so it takes a prompt up to a 16K to 32K window (PET-1237). Hosted stays short.
+  const maxPrompt = b.provider === "ollama" ? 60_000 : 20_000;
+  if (typeof b.prompt !== "string" || !b.prompt || b.prompt.length > maxPrompt) return Response.json({ error: `prompt must be 1-${maxPrompt} chars` }, { status: 400 });
   if (b.system !== undefined && (typeof b.system !== "string" || b.system.length > 8_000)) return Response.json({ error: "system must be a string under 8000 chars" }, { status: 400 });
   if (b.requestId !== undefined && (typeof b.requestId !== "string" || b.requestId.length > 100)) return Response.json({ error: "requestId must be a string under 100 chars" }, { status: 400 });
   const num = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
