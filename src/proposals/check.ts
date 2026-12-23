@@ -115,6 +115,25 @@ export function quoteProblem(claim: Claim, chunks: Chunk[]): string | null {
   return squash(c.text).includes(q) ? null : "quote is not in the source";
 }
 
+/** The model may name only a source that is in this pack. The first runs cited "1" to "6" (PET-1268). */
+export function draftSchema(chunks: Chunk[]) {
+  const s = structuredClone(DRAFT_SCHEMA);
+  Object.assign(s.properties.claims.items.properties, { chunk: { type: "string", enum: chunks.map((c) => c.id) } });
+  return s;
+}
+
+/**
+ * A small model copies a quote right and still names the wrong source. Point the claim at the source that
+ * holds its quote. This proves nothing by itself: the quote check and the judge both read the named source.
+ */
+export function cite(claim: Claim, chunks: Chunk[]): Claim {
+  const q = squash(claim.quote);
+  const holds = (c: Chunk) => squash(c.text).includes(q);
+  if (q.length < MIN_QUOTE || chunks.some((c) => c.id === claim.chunk && holds(c))) return claim;
+  const found = chunks.find(holds);
+  return found ? { ...claim, chunk: found.id } : claim;
+}
+
 export interface Verdict {
   claim: Claim;
   passed: boolean;
@@ -154,8 +173,9 @@ export interface Result {
 export async function propose(goal: string, chunks: Chunk[], lanes: { draft: string; check: string }, ask: Ask): Promise<Result> {
   if (!chunks.length) throw new Error("the pack is empty, so there is nothing to draft from");
   if (lanes.draft === lanes.check) throw new Error("draft and check need different lanes, or a model grades itself");
-  const reply = await ask({ lane: lanes.draft, system: DRAFT_SYSTEM, prompt: draftPrompt(goal, chunks), jsonSchema: DRAFT_SCHEMA, ...DRAFT_LIMITS });
+  const reply = await ask({ lane: lanes.draft, system: DRAFT_SYSTEM, prompt: draftPrompt(goal, chunks), jsonSchema: draftSchema(chunks), ...DRAFT_LIMITS });
   const draft = readDraft(reply.text);
+  draft.claims = draft.claims.map((c) => cite(c, chunks));
   const verdicts: Verdict[] = [];
   // One at a time: a lane runs one call at once.
   for (const claim of draft.claims) verdicts.push(await judge(claim, chunks, lanes.check, reply.model, ask));

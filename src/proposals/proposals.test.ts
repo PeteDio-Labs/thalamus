@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { judge, propose, quoteProblem, type Ask } from "./check";
+import { cite, draftSchema, judge, propose, quoteProblem, type Ask } from "./check";
 import { gatewayAsk } from "./gateway-ask";
 import { PACK_CHARS, PACK_CHUNKS, pack, prometheus, recall, recallMode, split } from "./pack";
 
@@ -107,4 +107,45 @@ describe("fact check", () => {
     const ask = gatewayAsk("http://t", "k", async () => Response.json({ ok: false, record: { result: "timeout" } }, { status: 502 }));
     expect(ask({ lane: "a", system: "s", prompt: "p", jsonSchema: {}, numCtx: 4096, maxTokens: 1, priority: 5 })).rejects.toThrow("timeout");
   });
+});
+
+test("a claim that names the wrong source is pointed at the one holding its quote, and no other", () => {
+  const chunks = [{ id: "C1", ref: "a", text: "The fence rejects private addresses from the container." }, { id: "C2", ref: "b", text: "Run the play twice and read changed=0." }];
+  const claim = (chunk: string, quote: string) => ({ text: "t", chunk, quote });
+  expect(cite(claim("2", chunks[0]!.text), chunks).chunk).toBe("C1");
+  expect(cite(claim("C1", chunks[1]!.text), chunks).chunk).toBe("C2");
+  expect(cite(claim("3", "This sentence is in no source at all."), chunks).chunk).toBe("3");
+  expect(cite(claim("9", "The fence"), chunks).chunk).toBe("9"); // too short to place
+  expect(draftSchema(chunks).properties.claims.items.properties.chunk as unknown).toEqual({ type: "string", enum: ["C1", "C2"] });
+});
+
+test("a misnumbered claim its quoted source does not support is still held", async () => {
+  const chunks = [
+    { id: "C1", ref: "a", text: "Restart the container with pct reboot 224." },
+    { id: "C2", ref: "b", text: "Run the play twice and read changed=0." },
+    { id: "C3", ref: "c", text: "The egress rules survive a reboot of LXC 224." },
+  ];
+  // The draft numbers its sources like claims: "1" and "2" name no source.
+  const draft = {
+    title: "t", summary: "s", risk: "r", rollback: "b",
+    claims: [
+      { text: "The egress rules survive a reboot of LXC 224.", chunk: "1", quote: "Run the play twice and read changed=0." },
+      { text: "A second source says so.", chunk: "3", quote: "This sentence appears in no source at all." },
+    ],
+    items: [{ name: "n1", body: "x", claims: [1] }, { name: "n2", body: "y", claims: [2] }],
+  };
+  const judged: string[] = [];
+  const ask: Ask = async (r) => {
+    if (r.lane === "d") return { text: JSON.stringify(draft), model: "d" };
+    judged.push(r.prompt);
+    // A judge that reads what it is given: yes only if the source itself states the claim.
+    const [source, claim] = [/<source[^>]*>\n([\s\S]*?)\n<\/source>/.exec(r.prompt)?.[1] ?? "", /Claim: (.*)/.exec(r.prompt)?.[1] ?? ""];
+    return { text: JSON.stringify({ supported: source.includes(claim), why: "read" }), model: "c" };
+  };
+  const out = await propose("goal", chunks, { draft: "d", check: "c" }, ask);
+  expect(out.verdicts.map((v) => v.passed)).toEqual([false, false]);
+  expect(out.verdicts[0]!.claim.chunk).toBe("C2"); // placed by its quote, not by its number
+  expect(judged).toHaveLength(1); // the quote found nowhere never reaches the judge
+  expect(out.items).toEqual([]);
+  expect(out.held).toHaveLength(2);
 });
