@@ -15,7 +15,7 @@ export interface Intent {
   name: string;
   requested_by: string;
   created: string;
-  fields: { description_html: string };
+  fields: { description_html: string; parent?: string };
 }
 
 /** A model can return any number of tickets. More than this is a bad draft, not a bigger plan. */
@@ -34,14 +34,14 @@ export function toIntents(r: Result, now: Date): Intent[] {
   if (texts.some((t) => SECRETS.some((p) => p.test(t)))) throw new Error("the proposal holds text shaped like a secret, so nothing is filed");
   // The same proposal gives the same ids, and the desk refuses a reused id, so a rerun cannot file twice.
   const run = createHash("sha256").update(JSON.stringify([r.draft.title, r.items])).digest("hex").slice(0, 10);
-  const make = (n: number, name: string, html: string): Intent => ({
+  const make = (n: number, name: string, html: string, parent?: string): Intent => ({
     id: `gpu-proposal-${run}-${n}`,
     op: "create",
     project: "PET",
     name,
     requested_by: "GPU proposal pipeline",
     created: now.toISOString().replace(/\.\d+Z$/, "Z"),
-    fields: { description_html: html },
+    fields: { description_html: html, ...(parent ? { parent: `intent:${parent}` } : {}) },
   });
   const note = "<p><b>Drafted by the lab GPUs.</b> The quoted claims passed the fact check. The rest of the text is unchecked.</p>";
   const epic = make(
@@ -50,7 +50,8 @@ export function toIntents(r: Result, now: Date): Intent[] {
     `${note}<p>${esc(r.draft.summary)}</p><p>Risk: ${esc(r.draft.risk)}</p><p>Rollback: ${esc(r.draft.rollback)}</p>` +
       `<p>Tickets:</p><ul>${r.items.map((i) => `<li>${esc(i.name)}</li>`).join("")}</ul>`,
   );
-  return [epic, ...r.items.map((i, n) => make(n + 1, line(`GPU draft: ${i.name}`, 200), `${note}<p>${esc(i.body)}</p><p>Based on:</p>${claims(i.claims)}`))];
+  // The desk drains in file-name order within one timestamp, so the epic (-0) exists before its items.
+  return [epic, ...r.items.map((i, n) => make(n + 1, line(`GPU draft: ${i.name}`, 200), `${note}<p>${esc(i.body)}</p><p>Based on:</p>${claims(i.claims)}`, epic.id))];
 }
 
 if (import.meta.main) {
