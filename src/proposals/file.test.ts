@@ -22,6 +22,8 @@ describe("filer", () => {
     expect(out[1]!.name).toBe("GPU draft: Look ::at it");
     expect(out[1]!.fields.description_html).not.toContain("<script>");
     expect(out[1]!.fields.description_html).toContain("&lt;b&gt; is down");
+    expect(out[0]!.fields.parent).toBeUndefined();
+    expect(out.slice(1).every((i) => i.fields.parent === `intent:${out[0]!.id}`)).toBe(true);
   });
 
   test("the same proposal gives the same ids", () => {
