@@ -12,6 +12,16 @@ const fake = (edits: unknown[], review = '{"ok":true,"why":"fine"}', reviewer = 
   r.lane === "laptop" ? { text: JSON.stringify({ edits }), model: "big" } : { text: review, model: reviewer };
 
 describe("patch drafter", () => {
+  test("refuses an edit that stops the file parsing, without asking the reviewer", async () => {
+    const list = { "s.ts": "export const SECRETS = [\n  /\\b[A-F0-9]{41,}\\b/,\n];\n" };
+    const bad = { path: "s.ts", find: "{41,}\\b/,", replace: "{41,}\\b/,\ntskey-[A-Za-z0-9-]{10,}," };
+    let reviewed = 0;
+    const ask: Ask = async (r) => (r.lane === "laptop" ? { text: JSON.stringify({ edits: [bad] }), model: "big" } : (reviewed++, { text: '{"ok":true,"why":""}', model: "small" }));
+    const r = await draftPatch("add a pattern", list, lanes, ask);
+    expect([r.ok, reviewed]).toEqual([false, 0]);
+    expect(r.why).toContain("does not parse");
+  });
+
   test("applies an edit whose text occurs once", async () => {
     const r = await draftPatch("raise the limit", files, lanes, fake([edit]));
     expect([r.ok, r.changed["a.ts"]]).toEqual([true, "export const limit = 8;\nexport const other = 5;\n"]);

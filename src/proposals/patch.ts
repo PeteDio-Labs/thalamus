@@ -73,6 +73,21 @@ export function applyEdits(files: Record<string, string>, edits: Edit[]): Record
   return out;
 }
 
+/**
+ * A file that no longer parses is refused before the second GPU sees it. On the first real try the reviewer
+ * passed an edit that added a regex without its slashes (PET-1269). Parsing runs none of the code.
+ */
+export function syntaxProblem(path: string, text: string): string | null {
+  const loader = /\.(m|c)?tsx?$/.test(path) ? (path.endsWith("x") ? "tsx" : "ts") : /\.(m|c)?jsx?$/.test(path) ? "jsx" : null;
+  try {
+    if (path.endsWith(".json")) JSON.parse(text);
+    else if (loader) new Bun.Transpiler({ loader }).transformSync(text);
+    return null;
+  } catch (e) {
+    return `${path} does not parse after the edits: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`;
+  }
+}
+
 export async function draftPatch(ticket: string, files: Record<string, string>, lanes: { draft: string; check: string }, ask: Ask) {
   const names = Object.keys(files);
   if (!names.length || names.length > MAX_FILES) throw new Error(`give 1 to ${MAX_FILES} files`);
@@ -88,6 +103,11 @@ export async function draftPatch(ticket: string, files: Record<string, string>, 
   }
   if (!Array.isArray(edits)) throw new Error("the draft holds no edit list");
   const changed = applyEdits(files, edits);
+  // A file that did not parse before is not held to it, so a fix to one is still possible.
+  for (const n of names) {
+    const problem = syntaxProblem(n, files[n]!) ? null : syntaxProblem(n, changed[n]!);
+    if (problem) return { ok: false, why: problem, edits, changed };
+  }
   const review = await ask({ lane: lanes.check, system: REVIEW_SYSTEM, prompt: `Ticket: ${ticket}\n\n${edits.map((e) => `In ${e.path}, replace:\n${e.find}\nwith:\n${e.replace}`).join("\n\n")}`, jsonSchema: REVIEW_SCHEMA, numCtx: 8192, maxTokens: 300, priority: 6 });
   let verdict: { ok?: unknown; why?: unknown } = {};
   try {
