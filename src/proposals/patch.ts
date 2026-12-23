@@ -6,6 +6,7 @@
  */
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
+import ts from "typescript";
 import type { Ask } from "./check";
 import { SECRETS } from "./secrets";
 
@@ -75,17 +76,23 @@ export function applyEdits(files: Record<string, string>, edits: Edit[]): Record
 
 /**
  * A file that no longer parses is refused before the second GPU sees it. On the first real try the reviewer
- * passed an edit that added a regex without its slashes (PET-1269). Parsing runs none of the code.
+ * passed an edit that added a regex without its slashes (PET-1269). The parser must only read: Bun's
+ * transpiler runs macro imports, so model text would execute there.
  */
 export function syntaxProblem(path: string, text: string): string | null {
-  const loader = /\.(m|c)?tsx?$/.test(path) ? (path.endsWith("x") ? "tsx" : "ts") : /\.(m|c)?jsx?$/.test(path) ? "jsx" : null;
-  try {
-    if (path.endsWith(".json")) JSON.parse(text);
-    else if (loader) new Bun.Transpiler({ loader }).transformSync(text);
-    return null;
-  } catch (e) {
-    return `${path} does not parse after the edits: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`;
+  const failed = (why: string) => `${path} does not parse after the edits: ${why.slice(0, 120)}`;
+  if (path.endsWith(".json")) {
+    try {
+      JSON.parse(text);
+      return null;
+    } catch (e) {
+      return failed(e instanceof Error ? e.message : String(e));
+    }
   }
+  if (!/\.(m|c)?[tj]sx?$/.test(path)) return null;
+  const { diagnostics } = ts.transpileModule(text, { fileName: path, reportDiagnostics: true, compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, allowJs: true } });
+  const first = diagnostics?.[0];
+  return first ? failed(ts.flattenDiagnosticMessageText(first.messageText, " ")) : null;
 }
 
 export async function draftPatch(ticket: string, files: Record<string, string>, lanes: { draft: string; check: string }, ask: Ask) {

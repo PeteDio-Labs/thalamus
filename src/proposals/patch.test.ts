@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask } from "./check";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyEdits, draftPatch, insideRoot, writeUnchanged } from "./patch";
+import { applyEdits, draftPatch, insideRoot, syntaxProblem, writeUnchanged } from "./patch";
 
 const files = { "a.ts": "export const limit = 5;\nexport const other = 5;\n" };
 const edit = { path: "a.ts", find: "limit = 5", replace: "limit = 8" };
@@ -20,6 +20,15 @@ describe("patch drafter", () => {
     const r = await draftPatch("add a pattern", list, lanes, ask);
     expect([r.ok, reviewed]).toEqual([false, 0]);
     expect(r.why).toContain("does not parse");
+  });
+
+  test("the parse check runs nothing the model wrote", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "patch-macro-"));
+    const marker = join(dir, "ran");
+    writeFileSync(join(dir, "m.ts"), `import { writeFileSync } from "node:fs";\nexport const run = () => { writeFileSync(${JSON.stringify(marker)}, "x"); return 1; };\n`);
+    const text = `import { run } from "${join(dir, "m.ts")}" with { type: "macro" };\nexport const a = run();\n`;
+    expect(syntaxProblem("s.ts", text)).toBeNull();
+    expect(existsSync(marker)).toBe(false);
   });
 
   test("applies an edit whose text occurs once", async () => {
