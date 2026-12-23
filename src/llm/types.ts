@@ -15,6 +15,8 @@ export interface LlmRequest {
   /** Lower runs first. Alerts use 0, background jobs use 5. */
   priority?: number;
   maxTokens?: number;
+  /** A longer deadline than the provider's, set only by code inside the service: no HTTP route reads it. */
+  timeoutMs?: number;
   /** Follows one event across services (the x-trace-id header). Falls back to `requestId`. Logged, never used for auth. */
   traceId?: string;
   /** Ollama only: run on this lane (see LLM_OLLAMA_LANES) and on no other, with no failover. For benchmarks. */

@@ -35,7 +35,10 @@ describe("proposal route", () => {
     let open = () => {};
     const { g } = gateway(new Promise<void>((r) => (open = r)));
     const route = createProposalRoute(loadProposals(env)!, g, search);
-    expect((await route(post({ goal }, "x".repeat(32)))).status).toBe(401);
+    let lifted = 0;
+    expect((await route(post({ goal }, "x".repeat(32)), () => lifted++)).status).toBe(401);
+    expect((await route(post({ goal: "short" }), () => lifted++)).status).toBe(400);
+    expect(lifted).toBe(0); // no refused request gets to hold its socket open
     expect((await route(post({ goal, lane: "laptop" }))).status).toBe(400);
     const first = route(post({ goal }));
     await Bun.sleep(5);
