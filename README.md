@@ -75,7 +75,9 @@ Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports 
 
 ### Change proposals (`src/proposals/`, `CHG-0031`)
 
-`bun run propose` drafts a change proposal on one GPU and fact-checks it on another. It files nothing. To file the passed tickets in Backlog, run `bun run --silent file-proposal -- proposal.json` and pipe it to `python3 scripts/queue.py add -` in a `petedio-pm` clone. It makes an epic and up to 6 tickets, and never calls Plane.
+`bun run propose` plans a change proposal as a state machine (`src/proposals/machine.ts`). Code walks the steps: list what the goal asks, search for each, draft facts, check them on the other GPU, write one ticket per ask, gate it, and rewrite a refused one once. `passed` is true only when every ask has a kept ticket, and `needs` names the ones that do not. It files nothing.
+
+Each step loads its prompt from a skill file in `src/proposals/skills/`. To teach the planner a topic, add a file under `skills/topics/` with a `when:` line of words, and list it in `skills/index.ts`. To file the passed tickets in Backlog, run `bun run --silent file-proposal -- proposal.json` and pipe it to `python3 scripts/queue.py add -` in a `petedio-pm` clone. It makes an epic and up to 6 tickets, and never calls Plane.
 
 `bun run draft-patch -- --root <repo> --file <path> --ticket "..."` has one GPU propose find-and-replace edits to up to 3 named files, and another review them (`PET-1269`). It writes them to the working tree only when each `find` occurs once and the review accepts. It runs nothing and commits nothing, and it never edits `.git`, `.github`, `.claude`, `.husky`, `.env*`, `package.json` or `CLAUDE.md`. Read the diff before you run tests, because tests run the code.
 
@@ -91,7 +93,7 @@ LLM_URL=http://127.0.0.1:3100 LLM_CALLER_TOKEN=... SEARCH_URL=http://192.168.50.
   bun run propose -- --goal "Cut alert noise from the backup job" --out proposal.json
 ```
 
-`LLM_CALLER_TOKEN` is a `proposals=` entry in `LLM_CALLER_TOKENS`. `PROMETHEUS_URL` is needed with `--prom`. `--draft-lane` defaults to `laptop` and `--check-lane` to `3060ti`, and the two must differ. The command exits 1 when no ticket survives.
+`LLM_CALLER_TOKEN` is a `proposals=` entry in `LLM_CALLER_TOKENS`. `PROMETHEUS_URL` is needed with `--prom`. `--draft-lane` defaults to `laptop` and `--check-lane` to `3060ti`, and the two must differ. The command exits 1 when something the goal asks has no kept ticket. `file-proposal` still files the kept ones, and the epic names what is missing.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

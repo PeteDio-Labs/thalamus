@@ -1,0 +1,1 @@
+This required result is a check. Fill reads with the exact command, unit, file or URL the check reads for this result, and name in it the thing being checked. Fill fails_when with the answer that makes the check fail. The task builds the check and says what happens when it fails.
