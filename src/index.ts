@@ -7,6 +7,7 @@ import { getLlm } from "./llm/runtime";
 import { Metrics, createMetricsApp } from "./metrics";
 import { DoorConfigError, loadDoors } from "./doors";
 import { createProposalRoute, loadProposals } from "./proposals/route";
+import { retryUntil } from "./startup";
 
 try {
   const config = loadConfig();
@@ -17,8 +18,15 @@ try {
   });
   const { gateway, tracker, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start } = await getLlm();
   // Read this month's hosted spend back from Loki before serving, so a restart does not reset the cap.
-  const restored = await tracker.restoreSpend();
-  console.log(`spend restore: ${restored.ok ? `read ${restored.examined} records, restored $${restored.restoredUsd.toFixed(4)}` : `failed (${restored.error}); the cap may undercount this month`}`);
+  // Every retry reads up to the same moment, so a call this process records is never added twice.
+  const startedAt = new Date();
+  const restore = async () => {
+    const r = await tracker.restoreSpend(startedAt);
+    console.log(`spend restore: ${r.ok ? `read ${r.examined} records, restored $${r.restoredUsd.toFixed(4)}` : `failed (${r.error}); the cap may undercount this month`}`);
+    // A truncated read has already added what it read, so reading again would count it twice.
+    return r.ok || r.examined > 0;
+  };
+  if (!(await restore())) void Bun.sleep(2000).then(() => retryUntil(restore, { maxTries: 60 }));
   const callers = parseCallerTokens(process.env.LLM_CALLER_TOKENS);
   console.log(`caller tokens: ${callers.entries.length} per-caller (${callers.entries.map((e) => e.caller).join(", ") || "none"}); legacy LLM_ASK_TOKEN ${process.env.LLM_ASK_TOKEN ? "set" : "unset"}`);
   const llm = {
@@ -49,14 +57,20 @@ try {
   const metricsPort = process.env.LLM_METRICS_PORT?.trim();
   if (metricsPort) {
     if (!/^\d+$/.test(metricsPort) || Number(metricsPort) < 1 || Number(metricsPort) > 65535 || Number(metricsPort) === config.port) throw new ConfigError(`LLM_METRICS_PORT must be 1-65535 and differ from PORT, got "${metricsPort.slice(0, 20)}"`);
-    // A bind failure must not take the API listener down with it: log it, and the scrape reads as down.
-    try {
-      const metrics = new Metrics({ tracker, gateway, capUsd, pool, cortex, links: () => links.last, ollamaUrl });
-      Bun.serve({ hostname: process.env.LLM_METRICS_BIND || "127.0.0.1", port: Number(metricsPort), idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createMetricsApp(metrics) });
-      console.log(`metrics on ${process.env.LLM_METRICS_BIND || "127.0.0.1"}:${metricsPort}`);
-    } catch (e) {
-      console.error(`metrics listener failed to start: ${e instanceof Error ? e.message : String(e)}`);
-    }
+    // A bind failure must not take the API listener down with it: log it, and the scrape reads as down until a
+    // retry binds. At boot the address can arrive after the service starts.
+    const metrics = new Metrics({ tracker, gateway, capUsd, pool, cortex, links: () => links.last, ollamaUrl });
+    const hostname = process.env.LLM_METRICS_BIND || "127.0.0.1";
+    void retryUntil(() => {
+      try {
+        Bun.serve({ hostname, port: Number(metricsPort), idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: createMetricsApp(metrics) });
+        console.log(`metrics on ${hostname}:${metricsPort}`);
+        return true;
+      } catch (e) {
+        console.error(`metrics listener failed to start: ${e instanceof Error ? e.message : String(e)}; retrying`);
+        return false;
+      }
+    });
   }
   console.log(emitter ? `kafka emitter: on, topic ${emitter.stats().topic}` : "kafka emitter: off (KAFKA_BROKERS is unset)");
   console.log(`listening on :${config.port}`);
