@@ -36,7 +36,7 @@ export function loadProposals(env: Record<string, string | undefined>): Proposal
 export function createProposalRoute(cfg: ProposalConfig, gateway: Pick<Gateway, "ask">, f: (url: string, init?: RequestInit) => Promise<Response> = fetch) {
   // A run holds two GPUs for over a minute, so a second request waits outside.
   let busy = false;
-  return async function handle(req: Request): Promise<Response> {
+  return async function handle(req: Request, liftIdle?: () => void): Promise<Response> {
     const id = identify(req, cfg.auth, "");
     if (id?.kind !== "caller") return Response.json({ error: "unauthorized" }, { status: 401 });
     if (Number(req.headers.get("content-length") ?? 0) > 4096) return Response.json({ error: "body too large" }, { status: 413 });
@@ -45,6 +45,7 @@ export function createProposalRoute(cfg: ProposalConfig, gateway: Pick<Gateway, 
     if (!b || Object.keys(b).some((k) => k !== "goal") || goal.length < 10 || goal.length > 500) return Response.json({ error: "body must be {goal}, 10-500 characters" }, { status: 400 });
     if (busy) return Response.json({ error: "a proposal run is already in progress" }, { status: 429 });
     busy = true;
+    liftIdle?.(); // only an authorized run that will start gets no idle limit
     const ask: Ask = async (q) => {
       const r = await gateway.ask({ caller: id.caller, provider: "ollama", ...q });
       if (!r.ok) throw new Error(`model call ${r.record.result}: ${r.record.error ?? ""}`.trim());

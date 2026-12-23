@@ -2,12 +2,9 @@
 export const IDLE_TIMEOUT_SECONDS = 255;
 
 /**
- * A proposal run writes nothing until every model call is done, which can pass the idle timeout above.
- * That one route gets no idle limit; its own model deadlines bound it.
+ * Lets a handler lift the idle timeout for one request, once it knows the request will run long. A proposal
+ * run writes nothing until every model call is done. Lifting it before auth would let anyone hold sockets open.
  */
-export function noIdleLimitFor(path: string, app: (req: Request) => Response | Promise<Response>) {
-  return (req: Request, server: { timeout(r: Request, seconds: number): void }) => {
-    if (new URL(req.url).pathname === path) server.timeout(req, 0);
-    return app(req);
-  };
+export function withIdleLift(app: (req: Request, liftIdle: () => void) => Response | Promise<Response>) {
+  return (req: Request, server: { timeout(r: Request, seconds: number): void }) => app(req, () => server.timeout(req, 0));
 }

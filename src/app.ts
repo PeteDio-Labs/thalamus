@@ -27,7 +27,7 @@ export interface Deps {
   /** The embeddings, images and Whisper doors (src/doors). Absent doors answer 404. */
   doors?: Doors;
   /** `POST /v1/proposals` (src/proposals/route.ts). Absent answers 404. */
-  proposals?: (req: Request) => Promise<Response>;
+  proposals?: (req: Request, liftIdle?: () => void) => Promise<Response>;
   /** Used by the coder route to reach a lane. Tests pass a fake. */
   fetchImpl?: typeof fetch;
   /** Coder route timeouts in ms. Tests shorten them. */
@@ -39,7 +39,7 @@ export interface Deps {
 
 // Fetch handler kept apart from Bun.serve so a test can call it without a socket.
 export function createApp({ verifier, checks = {}, info = {}, llm, doors, proposals, fetchImpl, coderIdleMs, coderTotalMs, emitterStats }: Deps) {
-  return async function handle(req: Request): Promise<Response> {
+  return async function handle(req: Request, liftIdle?: () => void): Promise<Response> {
     const { pathname } = new URL(req.url);
 
     // /health is open so the deploy and monitors can probe it. /api/health is the same route as the SPA
@@ -66,7 +66,7 @@ export function createApp({ verifier, checks = {}, info = {}, llm, doors, propos
     // Service callers (pete-bot, the explainer) cannot present an Access JWT, so /v1/ask has its own bearer.
     if (llm && pathname === "/v1/ask" && req.method === "POST") return handleAsk(req, llm);
 
-    if (proposals && pathname === "/v1/proposals" && req.method === "POST") return proposals(req);
+    if (proposals && pathname === "/v1/proposals" && req.method === "POST") return proposals(req, liftIdle);
 
     if (llm && (pathname === "/v1/batch" || pathname.startsWith("/v1/batch/"))) return handleBatch(req, llm, pathname);
 
