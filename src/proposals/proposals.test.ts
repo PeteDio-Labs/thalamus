@@ -37,6 +37,12 @@ describe("pack", () => {
     for (const q of ["what is PET-1268", "read Systems/search.md", "vzdump_log errors", "did #29 merge"]) expect(recallMode(q)).toBe("hybrid");
   });
 
+  test("drops history from what Recall returns, so it cannot crowd out the current docs", async () => {
+    const hits = ["vault:Archive/a.md#0", "vault:Claude/threads/b.md#1", "vault:Hosts/224-n8n.md#0", "repo:petedio-iac/docs/runbooks/n8n.md#4"];
+    const got = await recall("http://s", "t", "q", 20, async () => Response.json({ results: hits.map((id) => ({ id, ref: id, text: "t" })) }));
+    expect(got.map((s) => s.ref)).toEqual(hits.slice(2).map((id) => `recall:${id}`));
+  });
+
   test("a failed or empty read is an error", async () => {
     expect(recall("http://s", "t", "q", 3, async () => new Response("", { status: 502 }))).rejects.toThrow("502");
     expect(recall("http://s", "t", "q", 3, async () => Response.json({}))).rejects.toThrow("result list");
@@ -69,6 +75,7 @@ describe("fact check", () => {
     const f = fake(draft([claim, bad], [item([1]), item([1, 2]), item([]), item([7])]));
     const r = await propose("goal", chunks, { draft: "laptop", check: "3060ti" }, f.ask);
     expect([r.items.length, r.held.length, r.passed]).toEqual([1, 3, true]);
+    expect(r.held.map((h) => h.why)).toEqual(["claim 2 did not pass", "names no claim", "cites claim 7, which does not exist"]);
     expect(f.lanes).toEqual(["laptop", "3060ti", "3060ti"]);
   });
 
@@ -77,6 +84,7 @@ describe("fact check", () => {
     const f = fake(draft([claim], [item([1])]), () => (n++ === 0 ? '{"supported":true,"why":""}' : '{"supported":false,"why":"invents a host"}'));
     const r = await propose("goal", chunks, { draft: "laptop", check: "3060ti" }, f.ask);
     expect([r.items.length, r.held.length]).toEqual([0, 1]);
+    expect(r.held[0]!.why).toBe("invents a host");
     const same: Ask = async () => ({ text: '{"supported":true,"why":""}', model: "big" });
     expect((await judge(claim, chunks, "b", "big", same)).why).toContain("drafting model");
   });

@@ -58,6 +58,11 @@ export function pack(sources: Source[]): { chunks: Chunk[]; dropped: number } {
   return { chunks, dropped };
 }
 
+/** Recall ranks old notes beside current ones. A proposal reads the lab as it is, so history stays out. */
+const HISTORY = /^recall:vault:(Archive|Claude\/threads)\//;
+/** Recall's largest answer. The pack keeps the first chunks that fit, after history is dropped. */
+export const RECALL_K = 20;
+
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** A ticket or change key, a path, a file name or a PR number: text that keyword search finds and meaning can miss. */
@@ -77,7 +82,8 @@ export async function recall(base: string, token: string, query: string, k: numb
   return (hits as Array<{ id?: string; source?: string; ref?: string; text?: string }>)
     .filter((h) => typeof h.text === "string" && typeof h.ref === "string")
     .map((h) => ({ // Recall's chunk id names the section. It can renumber after an edit, so the pack keeps the text too.
-      ref: `recall:${h.id ?? `${h.source}:${h.ref}`}`, text: h.text! }));
+      ref: `recall:${h.id ?? `${h.source}:${h.ref}`}`, text: h.text! }))
+    .filter((s) => !HISTORY.test(s.ref));
 }
 
 /** One instant query, rendered as lines of `labels = value`. An empty result is an error: it proves nothing. */

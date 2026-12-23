@@ -161,12 +161,23 @@ export async function judge(claim: Claim, chunks: Chunk[], lane: string, drafter
   return { claim, ...(await ruling(JUDGE_SYSTEM, prompt, lane, drafter, ask)) };
 }
 
+/** A held ticket says why, so a reader does not have to guess from the claim list. */
+export type Held = Item & { why: string };
+
+/** Why a ticket cannot go to the judge at all, or null when every claim it cites passed. */
+function claimProblem(item: Item, verdicts: Verdict[]): string | null {
+  if (!item.claims.length) return "names no claim";
+  const n = item.claims.find((x) => verdicts[x - 1]?.passed !== true);
+  if (n === undefined) return null;
+  return verdicts[n - 1] ? `claim ${n} did not pass` : `cites claim ${n}, which does not exist`;
+}
+
 export interface Result {
   draft: Draft;
   verdicts: Verdict[];
   /** Tickets whose cited claims all passed and whose own text the judge accepted. The others are held back. */
   items: Item[];
-  held: Item[];
+  held: Held[];
   passed: boolean;
 }
 
@@ -180,14 +191,16 @@ export async function propose(goal: string, chunks: Chunk[], lanes: { draft: str
   // One at a time: a lane runs one call at once.
   for (const claim of draft.claims) verdicts.push(await judge(claim, chunks, lanes.check, reply.model, ask));
   const items: Item[] = [];
-  const held: Item[] = [];
+  const held: Held[] = [];
   for (const i of draft.items) {
-    let ok = i.claims.length > 0 && i.claims.every((n) => verdicts[n - 1]?.passed === true);
-    if (ok) {
+    let why = claimProblem(i, verdicts);
+    if (why === null) {
       const claims = i.claims.map((n) => `- ${verdicts[n - 1]!.claim.text}`).join("\n");
-      ok = (await ruling(TICKET_SYSTEM, `Claims:\n${claims}\n\nTicket: ${i.name}\n${i.body}`, lanes.check, reply.model, ask)).passed;
+      const r = await ruling(TICKET_SYSTEM, `Claims:\n${claims}\n\nTicket: ${i.name}\n${i.body}`, lanes.check, reply.model, ask);
+      if (!r.passed) why = r.why || "the judge rejected the ticket text";
     }
-    (ok ? items : held).push(i);
+    if (why === null) items.push(i);
+    else held.push({ ...i, why });
   }
   return { draft, verdicts, items, held, passed: items.length > 0 };
 }

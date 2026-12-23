@@ -5,7 +5,7 @@
 import { parseArgs } from "node:util";
 import { propose } from "./check";
 import { gatewayAsk } from "./gateway-ask";
-import { pack, prometheus, recall, type Source } from "./pack";
+import { pack, prometheus, recall, RECALL_K, type Source } from "./pack";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -36,7 +36,7 @@ const sources: Source[] = [];
 // Live reads first: when the pack is full, older notes drop before current facts.
 for (const q of a.prom ?? []) sources.push(await prometheus(need("PROMETHEUS_URL"), q, new Date()));
 for (const p of a.file ?? []) sources.push({ ref: `file:${p}`, text: await Bun.file(p).text() });
-for (const q of a.query ?? [a.goal]) sources.push(...(await recall(need("SEARCH_URL"), need("SEARCH_TOKEN"), q, 8)));
+for (const q of a.query ?? [a.goal]) sources.push(...(await recall(need("SEARCH_URL"), need("SEARCH_TOKEN"), q, RECALL_K)));
 
 const { chunks, dropped } = pack(sources);
 console.error(`propose: read ${sources.length} sources; packed ${chunks.length} chunks, dropped ${dropped}`);
