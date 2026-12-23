@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, setSystemTime } from "bun:test";
 import { createMetricsApp, Metrics } from "./metrics";
 import { Gateway, OllamaPool, Tracker, parseLanes } from "./llm";
 import { traceFrom } from "./trace";
@@ -115,5 +115,31 @@ describe("cortex metrics", () => {
     expect(busy).toContain("thalamus_coder_inflight 1");
     expect(busy).not.toContain("thalamus_coding_mode_since_timestamp_seconds 0");
     end();
+  });
+
+  // PET-1083: metric-alerts `thalamus-coding-stuck` reads `thalamus_coding_mode == 1 and time() - since > 3600`.
+  test("a forced coding override held for over an hour meets the stuck rule, and clears on auto", async () => {
+    const { Cortex } = await import("./cortex/cortex");
+    const cortex = new Cortex([{ id: "3060ti", url: "http://g:1", role: "floor", models: { short: "m8" } }]);
+    const { gateway, tracker } = setup();
+    const m = new Metrics({ tracker, gateway, capUsd: 10, cortex });
+    const read = async () => {
+      const text = await m.render();
+      const value = (name: string) => Number(text.match(new RegExp(`^${name} (\\d+)$`, "m"))![1]);
+      return { mode: value("thalamus_coding_mode"), since: value("thalamus_coding_mode_since_timestamp_seconds") };
+    };
+    const stuck = (r: { mode: number; since: number }) => r.mode === 1 && Date.now() / 1000 - r.since > 3600;
+    const start = new Date("2026-12-23T12:00:00Z");
+    try {
+      setSystemTime(start);
+      cortex.setOverride("coding", 90);
+      expect(stuck(await read())).toBe(false);
+      setSystemTime(new Date(start.getTime() + 61 * 60_000));
+      expect(stuck(await read())).toBe(true);
+      cortex.setOverride("auto");
+      expect(await read()).toEqual({ mode: 0, since: 0 });
+    } finally {
+      setSystemTime();
+    }
   });
 });
