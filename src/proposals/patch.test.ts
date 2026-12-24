@@ -102,6 +102,16 @@ describe("patch drafter", () => {
     expect(draftPatch("t", files, lanes, see, { "big.ts": "x".repeat(12_000) })).rejects.toThrow("smaller files");
   });
 
+  test("a secret in a file stops the run before a model sees it, and a secret draft is not retried", async () => {
+    let asked = 0;
+    const ask: Ask = async () => (asked++, { text: JSON.stringify({ edits: [{ ...edit, replace: "password: hunter2hunter2" }] }), model: "big" });
+    const key = "tskey-" + "auth-kAbc123XYZ789";
+    expect(draftPatch("t", files, lanes, ask, { "c.ts": key })).rejects.toThrow("shaped like a secret");
+    expect(asked).toBe(0);
+    expect((await draftPatch("t", files, lanes, ask)).ok).toBe(false);
+    expect(asked).toBe(1);
+  });
+
   test("keeps the source under the window", () => {
     expect(draftPatch("t", { "a.ts": "x".repeat(13_000) }, lanes, fake([]))).rejects.toThrow("smaller files");
   });

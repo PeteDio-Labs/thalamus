@@ -8,7 +8,7 @@ import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import type { Ask } from "./check";
-import { SECRETS } from "./secrets";
+import { SECRETS, SHAPED } from "./secrets";
 
 export interface Edit {
   path: string;
@@ -112,6 +112,8 @@ export async function draftPatch(ticket: string, files: Record<string, string>, 
   const seen = Object.entries(context).map(([n, text]) => `\n<context path="${n}">\n${text}\n</context>`).join("");
   if (source.length + seen.length + ticket.length > MAX_SOURCE_CHARS) throw new Error(`the files and ticket are over ${MAX_SOURCE_CHARS} characters; name smaller files`);
 
+  if (SHAPED.some((p) => p.test(`${source}${seen}${ticket}`))) throw new Error("a file or the ticket holds text shaped like a secret, so no model sees it");
+
   let why = "";
   for (let attempt = 0; ; attempt++) {
     const again = why ? `\n\nA first try was refused: ${why}` : "";
@@ -128,7 +130,8 @@ export async function draftPatch(ticket: string, files: Record<string, string>, 
       }
     } catch (e) {
       why = e instanceof Error ? e.message : String(e);
-      if (attempt < MAX_REWRITES) continue;
+      // A second try at a secret could split it into parts the patterns miss.
+      if (attempt < MAX_REWRITES && !why.includes("secret")) continue;
       return { ok: false, why, edits, changed: files };
     }
     const shown = edits.map((e) => `In ${e.path}, replace:\n${e.find}\nwith:\n${e.replace}`).join("\n\n");
