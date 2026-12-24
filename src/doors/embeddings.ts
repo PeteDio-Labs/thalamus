@@ -18,12 +18,12 @@ export interface EmbedOptions {
 }
 
 /**
- * POST /v1/embeddings (OpenAI shape). Round robin across the embedding lanes, using Ollama's /api/embed.
- * Only a refused connection moves to the next lane, because a reset may mean the lane ran the request.
+ * POST /v1/embeddings (OpenAI shape), using Ollama's /api/embed. The lanes are in failover order: the first
+ * one serves every call, and a later one serves only while the earlier ones refuse the connection. A reset
+ * or a timeout does not move on, because the lane may have run the request.
  * Every lane serves the same model, so an index built on one lane stays valid on the other.
  */
 export class EmbeddingsDoor {
-  private next = 0;
   private downUntil = new Map<string, number>();
   constructor(private o: EmbedOptions) {}
 
@@ -32,11 +32,8 @@ export class EmbeddingsDoor {
   }
 
   private order(): DoorLane[] {
-    const n = this.o.lanes.length;
-    const rot = Array.from({ length: n }, (_, i) => this.o.lanes[(this.next + i) % n]!);
-    this.next = (this.next + 1) % n;
-    const up = rot.filter((l) => (this.downUntil.get(l.name) ?? 0) <= this.now());
-    return [...up, ...rot.filter((l) => !up.includes(l))];
+    const up = this.o.lanes.filter((l) => (this.downUntil.get(l.name) ?? 0) <= this.now());
+    return [...up, ...this.o.lanes.filter((l) => !up.includes(l))];
   }
 
   async handle(req: Request, caller: string, tracker: Tracker): Promise<Response> {
