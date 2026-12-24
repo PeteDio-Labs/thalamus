@@ -3,6 +3,7 @@
  * keys, URL passwords and more lab token shapes. A backstop, not complete detection.
  */
 export const SECRETS = [
+  /\btskey-[A-Za-z0-9-]{10,}\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY/,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
   /\bhv[sbr]\.[A-Za-z0-9_-]{16,}/,
