@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createApp } from "./app";
 import { createVerifier } from "./auth";
-import { CallerTokenError, identify, parseCallerTokens } from "./callers";
+import { CallerTokenError, identify, parseCallerAliases, parseCallerTokens } from "./callers";
 import { Gateway, Tracker } from "./llm";
 
 const T1 = "reflex-token-0123456789abcdef";
@@ -46,17 +46,32 @@ describe("identify", () => {
   });
 });
 
+describe("parseCallerAliases", () => {
+  const auth = parseCallerTokens(`reflex=${T1},pulse=${T2}`);
+  test("unset is none, and a list maps each name to its owner", () => {
+    expect(parseCallerAliases(undefined, auth).size).toBe(0);
+    expect([...parseCallerAliases("desk-review=reflex, lab-agent=pulse", auth)]).toEqual([["desk-review", "reflex"], ["lab-agent", "pulse"]]);
+  });
+  test("a bad entry, an owner without a token, a token holder's name or a duplicate throws", () => {
+    for (const bad of ["desk-review", "a=reflex=b", "Bad=reflex", "x=nobody", "pulse=reflex", "x=reflex,x=pulse"]) {
+      expect(() => parseCallerAliases(bad, auth)).toThrow(CallerTokenError);
+    }
+  });
+});
+
 describe("routes with caller tokens", () => {
   const verifier = createVerifier({ teamDomain: "t.example.test", aud: "a", fetchJwks: async () => ({ keys: [] }) });
   const lines: string[] = [];
-  const mk = () => {
+  const mk = (aliasList?: string) => {
+    const callers = parseCallerTokens(`reflex=${T1}`);
+    callers.aliases = parseCallerAliases(aliasList, callers);
     const tracker = new Tracker({ line: (l: string) => lines.push(l) });
     const gateway = new Gateway({
       tracker,
       hostedMonthlyCapUsd: 100,
       providers: { ollama: { model: "m", concurrency: 1, usdPerMTokIn: 0, usdPerMTokOut: 0, timeoutMs: 500, call: async () => ({ text: "hi", tokensIn: 1, tokensOut: 1 }) } },
     });
-    return createApp({ verifier, llm: { gateway, tracker, askToken: "legacy-secret", capUsd: 100, callers: parseCallerTokens(`reflex=${T1}`) } });
+    return createApp({ verifier, llm: { gateway, tracker, askToken: "legacy-secret", capUsd: 100, callers } });
   };
   const ask = (app: ReturnType<typeof createApp>, body: unknown, token: string) =>
     app(new Request("http://x/v1/ask", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
@@ -101,6 +116,14 @@ describe("routes with caller tokens", () => {
     expect((await chat({ caller: "pulse", messages: msgs }, T1)).status).toBe(403);
     expect((await chat({ messages: msgs }, "wrong")).status).toBe(401);
     expect((await chat({ messages: msgs }, T1)).status).toBe(200);
+  });
+  test("a token records under its alias, and no other token's name", async () => {
+    const app = mk("desk-review=reflex");
+    const res = await ask(app, { caller: "desk-review", provider: "ollama", prompt: "x" }, T1);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { record: { caller: string } }).record.caller).toBe("desk-review");
+    expect((await ask(app, { caller: "kuma-triage", provider: "ollama", prompt: "x" }, T1)).status).toBe(403);
+    expect((await ask(mk(), { caller: "desk-review", provider: "ollama", prompt: "x" }, T1)).status).toBe(403);
   });
   test("a bare token with no Bearer prefix is 401", async () => {
     const r = await mk()(new Request("http://x/v1/ask", { method: "POST", headers: { authorization: T1 }, body: JSON.stringify({ provider: "ollama", prompt: "x" }) }));

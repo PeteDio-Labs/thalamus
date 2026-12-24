@@ -12,6 +12,34 @@ const sha = (s: string) => createHash("sha256").update(s).digest();
 export interface CallerAuth {
   /** The caller each token proves, with the token's digest. */
   entries: Array<{ caller: string; digest: Buffer }>;
+  /** Extra audit names a token may claim: name to the caller whose token it is (LLM_CALLER_ALIASES). */
+  aliases?: Map<string, string>;
+}
+
+/**
+ * Parse `name=owner,name2=owner`. One service holds one token but records each of its jobs under the job's
+ * own name. A name belongs to one owner, the owner must have a token, and a name that has a token of its
+ * own can't be an alias. Anything else throws, so a typo never widens or silently drops a grant.
+ */
+export function parseCallerAliases(raw: string | undefined, auth: CallerAuth): Map<string, string> {
+  const aliases = new Map<string, string>();
+  const text = raw?.trim();
+  if (!text) return aliases;
+  const owners = new Set(auth.entries.map((e) => e.caller));
+  for (const [n, part] of text.split(",").entries()) {
+    const [name = "", owner = "", ...rest] = part.split("=").map((s) => s.trim());
+    if (rest.length || !CALLER.test(name) || !CALLER.test(owner)) throw new CallerTokenError(`LLM_CALLER_ALIASES: entry ${n + 1} is not in name=caller form`);
+    if (!owners.has(owner)) throw new CallerTokenError(`LLM_CALLER_ALIASES: ${name} points at ${owner}, which has no token`);
+    if (owners.has(name)) throw new CallerTokenError(`LLM_CALLER_ALIASES: ${name} has its own token`);
+    if (aliases.has(name)) throw new CallerTokenError(`LLM_CALLER_ALIASES: ${name} appears twice`);
+    aliases.set(name, owner);
+  }
+  return aliases;
+}
+
+/** True when `name` is the token's own caller or one of its aliases. */
+export function mayClaim(auth: CallerAuth | undefined, owner: string, name: string): boolean {
+  return name === owner || auth?.aliases?.get(name) === owner;
 }
 
 /**
