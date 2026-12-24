@@ -7,6 +7,8 @@
  *   normal  the boost lane (the laptop) first, then the floor lane (CT 246's 3060 Ti).
  *   coding  the boost lane holds only the coder, so every other request goes to the floor lane.
  *
+ * A `last` lane comes after every floor lane in both modes, so it serves only when they all refuse.
+ *
  * A coder request opens a lease that every later coder request renews. The pool is in coding mode
  * while a coder request runs and until the lease has been idle for `idleMs`. A person can force a mode
  * with `setOverride`. When coding ends, Cortex unloads the coder from the card so the 14B can load.
@@ -23,8 +25,8 @@ export type Override = Mode | 'auto';
 export interface LaneConfig {
   id: string;
   url: string;
-  /** `boost` lanes are preferred in normal mode. `floor` lanes always serve. */
-  role: 'boost' | 'floor';
+  /** `boost` lanes are preferred in normal mode. `floor` lanes always serve. A `last` lane serves only when the others can't. */
+  role: 'boost' | 'floor' | 'last';
   /** The model per need. A lane with no `coder` never serves a coder request. `long` falls back to `short`. */
   models: Partial<Record<Need, string>>;
 }
@@ -69,7 +71,7 @@ export function parseLanes(raw: string): LaneConfig[] {
     if (seen.has(o.id)) throw new ConfigError(`lane ${o.id} is listed twice`);
     seen.add(o.id);
     if (typeof o.url !== 'string' || !/^https?:\/\/[^/\s]+$/.test(o.url.replace(/\/$/, ''))) throw new ConfigError(`lane ${o.id}: url must be http(s)://host[:port]`);
-    if (o.role !== 'boost' && o.role !== 'floor') throw new ConfigError(`lane ${o.id}: role must be boost or floor`);
+    if (o.role !== 'boost' && o.role !== 'floor' && o.role !== 'last') throw new ConfigError(`lane ${o.id}: role must be boost, floor or last`);
     const models: LaneConfig['models'] = {};
     for (const n of ['short', 'long', 'coder'] as const) {
       const m = (o.models as Record<string, unknown> | undefined)?.[n];
@@ -177,8 +179,9 @@ export class Cortex {
     const coding = this.mode() === 'coding';
     const pick = (l: LaneConfig): string | undefined => (need === 'coder' ? l.models.coder : need === 'long' ? (l.models.long ?? l.models.short) : l.models.short);
     let pool = this.lanes.filter((l) => pick(l));
-    if (need !== 'coder' && (coding || this.imaging > 0)) pool = pool.filter((l) => l.role === 'floor');
-    const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 2 : 0) + (l.role === 'boost' ? 0 : 1);
+    if (need !== 'coder' && (coding || this.imaging > 0)) pool = pool.filter((l) => l.role !== 'boost');
+    const tier = { boost: 0, floor: 1, last: 2 };
+    const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 3 : 0) + tier[l.role];
     return pool
       .map((l, i) => ({ l, i }))
       .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
