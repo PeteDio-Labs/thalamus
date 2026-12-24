@@ -71,6 +71,37 @@ describe("patch drafter", () => {
     expect(writeUnchanged(dir, { "a.ts": "old text" }, { "a.ts": "model text" })).rejects.toThrow("changed while");
   });
 
+  test("a refused draft is written again once, with the reason", async () => {
+    const prompts: string[] = [];
+    const ask: Ask = async (r) => {
+      if (r.lane !== "laptop") return { text: '{"ok":true,"why":""}', model: "small" };
+      prompts.push(r.prompt);
+      return { text: JSON.stringify({ edits: [prompts.length === 1 ? { ...edit, find: "nope" } : edit] }), model: "big" };
+    };
+    expect((await draftPatch("t", files, lanes, ask)).ok).toBe(true);
+    expect(prompts.length).toBe(2);
+    expect(prompts[1]).toContain("A first try was refused: the text to find is in a.ts 0 times, not once");
+  });
+
+  test("a draft refused twice stops, with no review", async () => {
+    let asked = 0;
+    const ask: Ask = async () => (asked++, { text: "not json", model: "big" });
+    const r = await draftPatch("t", files, lanes, ask);
+    expect([r.ok, r.why, asked, r.changed]).toEqual([false, "the draft is not JSON", 2, files]);
+  });
+
+  test("both models see the context files, and no edit can touch one", async () => {
+    const prompts: string[] = [];
+    const inner = fake([{ ...edit, path: "a.test.ts" }, edit]);
+    const see: Ask = (r) => (prompts.push(r.prompt), inner(r));
+    const context = { "a.test.ts": "expect(limit).toBe(8);" };
+    const refused = await draftPatch("t", files, lanes, see, context);
+    expect(refused.why).toContain("a.test.ts, which was not given");
+    await draftPatch("t", files, lanes, (r) => (prompts.push(r.prompt), fake([edit])(r)), context);
+    expect(prompts.every((p) => p.includes("expect(limit).toBe(8);"))).toBe(true);
+    expect(draftPatch("t", files, lanes, see, { "big.ts": "x".repeat(12_000) })).rejects.toThrow("smaller files");
+  });
+
   test("keeps the source under the window", () => {
     expect(draftPatch("t", { "a.ts": "x".repeat(13_000) }, lanes, fake([]))).rejects.toThrow("smaller files");
   });
