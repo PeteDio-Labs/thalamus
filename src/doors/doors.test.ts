@@ -1,3 +1,4 @@
+import { EmbeddingsDoor } from './embeddings';
 import { describe, expect, test } from 'bun:test';
 import { Tracker } from '../llm';
 import { handleDoor, loadDoors, DoorConfigError } from './index';
@@ -59,7 +60,7 @@ describe('auth', () => {
 
 describe('embeddings', () => {
   const lanes = { LLM_EMBED_LANES: 'one=http://h:1,two=http://i:2' };
-  test('returns the OpenAI shape, forces the model, rotates lanes and audits without text', async () => {
+  test('returns the OpenAI shape, forces the model, keeps to the first lane and audits without text', async () => {
     const { tracker, lines } = mk();
     const seen: Array<{ url: string; body: { model: string; input: string[] } }> = [];
     const doors = loadDoors(env(lanes), (async (url: string, init: RequestInit) => {
@@ -74,7 +75,7 @@ describe('embeddings', () => {
     expect(j.usage.prompt_tokens).toBe(7);
     expect(seen[0]!.body.model).toBe('qwen3-embedding:0.6b');
     await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker);
-    expect(seen.map((s) => s.url)).toEqual(['http://h:1/api/embed', 'http://i:2/api/embed']);
+    expect(seen.map((s) => s.url)).toEqual(['http://h:1/api/embed', 'http://h:1/api/embed']);
     expect(lines.join('')).not.toContain('secret');
     expect(JSON.parse(lines[0]!)).toMatchObject({ caller: 'rec', lane: 'one', result: 'ok', tokensIn: 7 });
   });
@@ -98,6 +99,46 @@ describe('embeddings', () => {
     const reset = loadDoors(env(lanes), (async () => (hits++, Promise.reject(Object.assign(new Error('reset'), { code: 'ECONNRESET' })))) as unknown as typeof fetch);
     expect((await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', reset, tracker))!.status).toBe(502);
     expect(hits).toBe(1);
+  });
+  test('the first lane takes calls again once its skip time passes', async () => {
+    const { tracker } = mk();
+    let stopped = true;
+    let clock = 0;
+    const calls: string[] = [];
+    const door = new EmbeddingsDoor({
+      lanes: [{ name: 'one', url: 'http://h:1' }, { name: 'two', url: 'http://i:2' }],
+      model: 'm',
+      downMs: 1000,
+      now: () => clock,
+      fetchImpl: (async (url: string) => {
+        calls.push(url.slice(0, 8));
+        if (stopped && url.startsWith('http://h')) throw Object.assign(new Error('refused'), { code: 'ConnectionRefused' });
+        return new Response(json({ embeddings: [[1]] }));
+      }) as unknown as typeof fetch,
+    });
+    const call = () => door.handle(post('/v1/embeddings', json({ input: 'x' })), 'rec', tracker);
+    await call();
+    stopped = false;
+    await call();
+    clock = 1001;
+    await call();
+    expect(calls).toEqual(['http://h', 'http://i', 'http://i', 'http://h']);
+  });
+  test('a lane that hangs or breaks fails that call and the next one goes to the fallback; a 400 does not', async () => {
+    const { tracker } = mk();
+    for (const [first, next] of [['reset', 'i'], [500, 'i'], [404, 'i'], [400, 'h']] as const) {
+      const calls: string[] = [];
+      const doors = loadDoors(env(lanes), (async (url: string) => {
+        calls.push(url.slice(7, 8));
+        if (calls.length > 1) return new Response(json({ embeddings: [[1]] }));
+        if (first === 'reset') throw Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+        return new Response('{}', { status: first });
+      }) as unknown as typeof fetch);
+      const call = () => handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker);
+      expect((await call())!.status).toBe(502);
+      expect((await call())!.status).toBe(200);
+      expect(calls).toEqual(['h', next]);
+    }
   });
   test('base64 encoding returns float32 bytes', async () => {
     const { tracker } = mk();

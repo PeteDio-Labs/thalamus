@@ -29,7 +29,7 @@ const num = (v: string | undefined, d: number, name = 'a timeout'): number => {
  * answers without LLM_DOOR_TOKENS. A malformed value stops startup, because a half-read list would route wrong.
  *
  * LLM_DOOR_TOKENS    name=token,... (tokens 24+ chars), one per caller
- * LLM_EMBED_LANES    name=url[|model],... Ollama servers for /v1/embeddings; LLM_EMBED_MODEL names the one model (qwen3-embedding:0.6b)
+ * LLM_EMBED_LANES    name=url[|model],... Ollama servers for /v1/embeddings, in failover order; LLM_EMBED_MODEL names the one model (qwen3-embedding:0.6b)
  * LLM_IMAGE_URL      base URL of an OpenAI-shaped image server; LLM_IMAGE_MODEL names its model; LLM_IMAGE_TOKEN is the optional bearer it needs
  * LLM_WHISPER_URL    base URL of an OpenAI-shaped Whisper server; LLM_WHISPER_MODEL names its model; LLM_WHISPER_TOKEN is the optional bearer it needs
  */
