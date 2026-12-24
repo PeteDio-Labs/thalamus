@@ -125,6 +125,16 @@ describe("routes with caller tokens", () => {
     expect((await ask(app, { caller: "kuma-triage", provider: "ollama", prompt: "x" }, T1)).status).toBe(403);
     expect((await ask(mk(), { caller: "desk-review", provider: "ollama", prompt: "x" }, T1)).status).toBe(403);
   });
+  test("aliases hold on /v1/chat, /v1/record and the legacy token", async () => {
+    const app = mk("desk-review=reflex");
+    const post = (path: string, body: unknown, token: string) =>
+      app(new Request(`http://x${path}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }));
+    const messages = [{ role: "user", content: "x" }];
+    expect((await post("/v1/chat", { caller: "desk-review", messages }, T1)).status).toBe(200);
+    expect((await post("/v1/record", { ...goodRec, caller: "desk-review" }, T1)).status).toBe(201);
+    expect((await post("/v1/ask", { caller: "desk-review", provider: "ollama", prompt: "x" }, "legacy-secret")).status).toBe(403);
+    expect((await post("/v1/record", { ...goodRec, caller: "desk-review" }, "legacy-secret")).status).toBe(403);
+  });
   test("a bare token with no Bearer prefix is 401", async () => {
     const r = await mk()(new Request("http://x/v1/ask", { method: "POST", headers: { authorization: T1 }, body: JSON.stringify({ provider: "ollama", prompt: "x" }) }));
     expect(r.status).toBe(401);
