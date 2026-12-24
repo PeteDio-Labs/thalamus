@@ -1,3 +1,4 @@
+import { cortexSlots } from "./cortex";
 import { describe, expect, test } from "bun:test";
 import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
@@ -496,4 +497,9 @@ describe("a last-resort lane", () => {
     await Promise.all(both);
     expect(calls).toEqual(["floor", "floor"]);
   });
+});
+
+test("a last lane adds no queue slot", () => {
+  const lanes = [...LANES, { id: "spare", url: "http://spare:11434", role: "last", models: { short: "qwen3:4b" } }];
+  expect(cortexSlots(parseLanes(JSON.stringify(lanes)))).toBe(2);
 });

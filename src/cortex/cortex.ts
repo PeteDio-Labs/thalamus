@@ -86,6 +86,9 @@ export function parseLanes(raw: string): LaneConfig[] {
   return lanes;
 }
 
+/** Calls the gateway runs at once. A `last` lane adds none: the extra call would stack on the floor lanes. */
+export const cortexSlots = (lanes: LaneConfig[]): number => lanes.filter((l) => l.role !== 'last').length;
+
 export class Cortex {
   readonly health = new Map<string, LaneHealth>();
   private leaseUntil = 0;

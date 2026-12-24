@@ -13,7 +13,7 @@ import { LinkMonitor } from './links';
 import { OllamaPool, parseLanes } from './pool';
 import { emitterFromEnv, type Emitter } from './emitter';
 import { ConfigError } from '../config';
-import { Cortex, parseLanes as parseCortexLanes } from '../cortex/cortex';
+import { Cortex, parseLanes as parseCortexLanes, cortexSlots } from '../cortex/cortex';
 import { cortexProvider } from '../cortex/provider';
 import { parseCoderTokens, type CoderAuth } from '../cortex/openai';
 import { Batcher } from './batch';
@@ -78,7 +78,7 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     if (pool) console.warn('LLM_CORTEX_LANES is set, so LLM_OLLAMA_LANES is ignored; pinned lane names are Cortex lane ids');
     cortex = new Cortex(parseCortexLanes(lanesRaw), { idleMs });
     providers.ollama!.call = cortexProvider(cortex);
-    providers.ollama!.concurrency = cortex.lanes.length;
+    providers.ollama!.concurrency = cortexSlots(cortex.lanes);
     providers.ollama!.lanes = cortex.lanes.map((l) => l.id);
   }
   const { auth: coderAuth, skipped: coderSkipped } = parseCoderTokens(env.LLM_CODER_TOKENS);
