@@ -1,4 +1,4 @@
-import { identify, type CallerAuth, type Identity } from "./callers";
+import { identify, mayClaim, type CallerAuth, type Identity } from "./callers";
 import { traceFrom, traceHeaders } from "./trace";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
 import { callId, sha } from "./llm/tracker";
@@ -29,7 +29,8 @@ const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /**
  * Resolve the bearer to an identity, or answer 401. A per-caller token fixes the caller: a body `caller`
- * that names another one is a 403, and an omitted one takes the token's. The legacy shared token trusts the body.
+ * that names one the token may not claim (its own name or an alias) is a 403, and an omitted one takes the
+ * token's. The legacy shared token trusts the body.
  */
 function authenticate(req: Request, llm: Llm): Identity | null {
   return identify(req, llm.callers, llm.askToken);
@@ -38,11 +39,12 @@ function authenticate(req: Request, llm: Llm): Identity | null {
 function callerFor(id: Identity, bodyCaller: unknown, callers?: CallerAuth): { caller: string } | { error: Response } {
   if (id.kind === "legacy") {
     // A name that has its own token is reachable only with that token, so the shared token cannot borrow it.
-    if (typeof bodyCaller === "string" && callers?.entries.some((e) => e.caller === bodyCaller)) return { error: Response.json({ error: "this caller has its own token" }, { status: 403 }) };
+    if (typeof bodyCaller === "string" && (callers?.entries.some((e) => e.caller === bodyCaller) || callers?.aliases?.has(bodyCaller))) return { error: Response.json({ error: "this caller has its own token" }, { status: 403 }) };
     return typeof bodyCaller === "string" && CALLER.test(bodyCaller) ? { caller: bodyCaller } : { error: Response.json({ error: "caller must match [a-z0-9-], 1-40 chars" }, { status: 400 }) };
   }
-  if (bodyCaller !== undefined && bodyCaller !== id.caller) return { error: Response.json({ error: "caller does not match the token" }, { status: 403 }) };
-  return { caller: id.caller };
+  if (bodyCaller === undefined) return { caller: id.caller };
+  if (typeof bodyCaller !== "string" || !mayClaim(callers, id.caller, bodyCaller)) return { error: Response.json({ error: "caller does not match the token" }, { status: 403 }) };
+  return { caller: bodyCaller };
 }
 
 
@@ -196,7 +198,9 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
     }
     if (!/^[\w.-]{1,100}$/.test(id)) return Response.json({ error: "bad batch id" }, { status: 400 });
     const q = new URL(req.url).searchParams;
-    const caller = id0.kind === "caller" ? id0.caller : q.get("caller");
+    const asked = q.get("caller");
+    if (id0.kind === "caller" && asked && !mayClaim(llm.callers, id0.caller, asked)) return Response.json({ error: "caller does not match the token" }, { status: 403 });
+    const caller = id0.kind === "caller" ? (asked ?? id0.caller) : asked;
     const provider = q.get("provider");
     const hint = caller && CALLER.test(caller) && (provider === "haiku" || provider === "sonnet" || provider === "opus") ? { caller, provider: provider as "haiku" | "sonnet" | "opus" } : undefined;
     const r = await llm.batcher.fetch(id, hint);

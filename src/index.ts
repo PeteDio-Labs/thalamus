@@ -1,5 +1,5 @@
 import { createApp, keyVersion } from "./app";
-import { CallerTokenError, parseCallerTokens } from "./callers";
+import { CallerTokenError, parseCallerAliases, parseCallerTokens } from "./callers";
 import { createJwksFetcher, createVerifier } from "./auth";
 import { ConfigError, loadConfig } from "./config";
 import { IDLE_TIMEOUT_SECONDS, withIdleLift } from "./serve-options";
@@ -29,7 +29,8 @@ try {
   };
   if (!(await restore())) void Bun.sleep(2000).then(() => retryUntil(restore, { maxTries: 60 }));
   const callers = parseCallerTokens(process.env.LLM_CALLER_TOKENS);
-  console.log(`caller tokens: ${callers.entries.length} per-caller (${callers.entries.map((e) => e.caller).join(", ") || "none"}); legacy LLM_ASK_TOKEN ${process.env.LLM_ASK_TOKEN ? "set" : "unset"}`);
+  callers.aliases = parseCallerAliases(process.env.LLM_CALLER_ALIASES, callers);
+  console.log(`caller tokens: ${callers.entries.length} per-caller (${callers.entries.map((e) => e.caller).join(", ") || "none"}); ${callers.aliases.size} aliases; legacy LLM_ASK_TOKEN ${process.env.LLM_ASK_TOKEN ? "set" : "unset"}`);
   const llm = {
     gateway,
     tracker,
