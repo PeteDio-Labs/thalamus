@@ -112,12 +112,12 @@ LLM_URL=http://127.0.0.1:3100 LLM_CALLER_TOKEN=... SEARCH_URL=http://192.168.50.
 
 ### Cortex: the GPU pool (`src/cortex/`)
 
-Cortex puts several Ollama lanes behind the `ollama` provider (PET-1066). It is off until `LLM_CORTEX_LANES` is set, and then `/v1/ask` and `/v1/chat` pick a lane for each call. A lane is one Ollama endpoint on one card. It has a role, `boost` (preferred) or `floor` (always serves), and a model per need: `short` (the default), `long` (a prompt over about 6,000 tokens or a `numCtx` over 8K, run at 32K context) and `coder`.
+Cortex puts several Ollama lanes behind the `ollama` provider (PET-1066). It is off until `LLM_CORTEX_LANES` is set, and then `/v1/ask` and `/v1/chat` pick a lane for each call. A lane is one Ollama endpoint on one card. It has a role, `boost` (preferred), `floor` (always serves) or `last` (serves only when the others refuse), and a model per need: `short` (the default), `long` (a prompt over about 6,000 tokens or a `numCtx` over 8K, run at 32K context) and `coder`.
 
 | Mode | Where a request goes |
 |---|---|
-| `normal` | The boost lane first, then the floor lane. A lane that is down sorts last. |
-| `coding` | Only the floor lane, because the boost lane holds the coder. A coder request goes to a lane that has a `coder` model. |
+| `normal` | The boost lane first, then the floor lane, then a `last` lane. A lane that is down sorts last. |
+| `coding` | The floor lane, then a `last` lane, because the boost lane holds the coder. A coder request goes to a lane that has a `coder` model. |
 
 A request to `POST /v1/chat/completions` opens a coding lease. The lease stays open while a coder request runs and for `LLM_CODING_IDLE_MS` after the last one ends. When it ends, Cortex asks the boost lane to unload the coder, so the 14B loads at once. A fallback to the next lane happens only when the failure proves the request never left (a refused or unreachable connection). A timeout propagates, as it does for every client of this gateway.
 

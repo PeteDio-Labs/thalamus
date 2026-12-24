@@ -1,3 +1,4 @@
+import { cortexSlots } from "./cortex";
 import { describe, expect, test } from "bun:test";
 import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
@@ -462,4 +463,43 @@ describe("an image on the boost card (PET-1209)", () => {
     (await cortex.beginImage())();
     expect(cortex.plan("short")).toHaveLength(1);
   });
+});
+
+describe("a last-resort lane", () => {
+  const withLast = [...LANES, { id: "spare", url: "http://spare:11434", role: "last", models: { short: "qwen3:4b" } }];
+  const ids = (c: Cortex) => c.plan("short").map((p) => p.lane.id);
+  test("comes after the floor in both modes", () => {
+    const c = new Cortex(parseLanes(JSON.stringify(withLast)));
+    expect(ids(c)).toEqual(["laptop", "floor", "spare"]);
+    c.setOverride("coding");
+    expect(ids(c)).toEqual(["floor", "spare"]);
+    expect(c.plan("long").map((p) => p.lane.id)).toEqual(["floor", "spare"]);
+  });
+  test("a down floor lane goes behind it", () => {
+    const c = new Cortex(parseLanes(JSON.stringify(withLast)));
+    c.health.set("floor", { up: false, at: 1 });
+    expect(ids(c)).toEqual(["laptop", "spare", "floor"]);
+  });
+  test("an idle last lane never jumps a busy floor lane", async () => {
+    const c = new Cortex(parseLanes(JSON.stringify(withLast)));
+    c.setOverride("coding");
+    const calls: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const run = cortexProvider(c, (async (url: string) => {
+      calls.push(new URL(url).hostname);
+      await gate;
+      return new Response(JSON.stringify({ response: "ok", message: { content: "ok" }, done: true }));
+    }) as unknown as typeof fetch);
+    const signal = new AbortController().signal;
+    const both = [run({ prompt: "a" } as never, signal), run({ prompt: "b" } as never, signal)];
+    release();
+    await Promise.all(both);
+    expect(calls).toEqual(["floor", "floor"]);
+  });
+});
+
+test("a last lane adds no queue slot", () => {
+  const lanes = [...LANES, { id: "spare", url: "http://spare:11434", role: "last", models: { short: "qwen3:4b" } }];
+  expect(cortexSlots(parseLanes(JSON.stringify(lanes)))).toBe(2);
 });
