@@ -124,6 +124,22 @@ describe('embeddings', () => {
     await call();
     expect(calls).toEqual(['http://h', 'http://i', 'http://i', 'http://h']);
   });
+  test('a lane that hangs or breaks fails that call and the next one goes to the fallback; a 400 does not', async () => {
+    const { tracker } = mk();
+    for (const [first, next] of [['reset', 'i'], [500, 'i'], [404, 'i'], [400, 'h']] as const) {
+      const calls: string[] = [];
+      const doors = loadDoors(env(lanes), (async (url: string) => {
+        calls.push(url.slice(7, 8));
+        if (calls.length > 1) return new Response(json({ embeddings: [[1]] }));
+        if (first === 'reset') throw Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+        return new Response('{}', { status: first });
+      }) as unknown as typeof fetch);
+      const call = () => handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker);
+      expect((await call())!.status).toBe(502);
+      expect((await call())!.status).toBe(200);
+      expect(calls).toEqual(['h', next]);
+    }
+  });
   test('base64 encoding returns float32 bytes', async () => {
     const { tracker } = mk();
     const doors = loadDoors(env(lanes), reply({ embeddings: [[1, 2]] }) as unknown as typeof fetch);
