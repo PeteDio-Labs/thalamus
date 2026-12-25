@@ -5,7 +5,7 @@
 import { parseArgs } from "node:util";
 import { gatewayAsk } from "./gateway-ask";
 import { plan } from "./machine";
-import { prometheus, recall, RECALL_K, type Source } from "./pack";
+import { prometheus, recall, RECALL_K, wholeDoc, type Source } from "./pack";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -39,7 +39,7 @@ for (const p of a.file ?? []) sources.push({ ref: `file:${p}`, text: await Bun.f
 const search = (q: string) => recall(need("SEARCH_URL"), need("SEARCH_TOKEN"), q, RECALL_K);
 for (const q of a.query ?? []) sources.push(...(await search(q)));
 
-const r = await plan(a.goal, { draft: a["draft-lane"]!, check: a["check-lane"]! }, { ask: gatewayAsk(need("LLM_URL"), need("LLM_CALLER_TOKEN")), search, extra: sources });
+const r = await plan(a.goal, { draft: a["draft-lane"]!, check: a["check-lane"]! }, { ask: gatewayAsk(need("LLM_URL"), need("LLM_CALLER_TOKEN")), search, whole: (d) => wholeDoc(need("SEARCH_URL"), need("SEARCH_TOKEN"), d), extra: sources });
 await Bun.write(a.out!, `${JSON.stringify(r, null, 2)}\n`);
 const passed = r.verdicts.filter((v) => v.passed).length;
 console.error(`propose: packed ${r.sources.length} chunks; checked ${r.verdicts.length} claims, ${passed} passed; ${r.needs.length} asks, ${r.items.length} tickets kept, ${r.held.length} held; wrote ${a.out}`);

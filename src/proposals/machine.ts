@@ -9,7 +9,7 @@
  * Each step loads its prompt from a skill file (skills/).
  */
 import { cite, judge, readDraft, ruling, type Ask, type Claim, type Held, type Item, type Result, type Verdict } from "./check";
-import { pack, type Chunk, type Source } from "./pack";
+import { mainDoc, pack, type Chunk, type Source } from "./pack";
 import { STEP, topics } from "./skills";
 
 export interface Need {
@@ -163,12 +163,14 @@ export interface Deps {
   ask: Ask;
   /** One search. The machine runs it for the goal and for each thing the goal asks. */
   search: (query: string) => Promise<Source[]>;
+  /** Every section of one document, such as `repo:org/x.md`. */
+  whole?: (doc: string) => Promise<Source[]>;
   /** Sources the caller read itself. They go in the pack first. */
   extra?: Source[];
   now?: () => number;
 }
 
-export async function plan(goal: string, lanes: { draft: string; check: string }, { ask: call, search, extra = [], now = Date.now }: Deps): Promise<Plan> {
+export async function plan(goal: string, lanes: { draft: string; check: string }, { ask: call, search, whole, extra = [], now = Date.now }: Deps): Promise<Plan> {
   if (lanes.draft === lanes.check) throw new Error("draft and check need different lanes, or a model grades itself");
   const end = now() + RUN_MS;
   const late = () => now() >= end;
@@ -184,7 +186,10 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
   // gather
   const lists: Source[][] = [];
   for (const q of [goal, ...needs.map((n) => n.result)]) lists.push(await search(q));
-  const { chunks } = pack([...extra, ...interleave(lists)]);
+  const doc = whole ? mainDoc(lists) : null;
+  const first = doc ? await whole!(doc) : [];
+  const taken = new Set(first.map((s) => s.ref));
+  const { chunks } = pack([...extra, ...first, ...interleave(lists).filter((s) => !taken.has(s.ref))]);
 
   // facts
   const asked = needs.map((n) => `- ${n.result}`).join("\n");
