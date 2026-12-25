@@ -139,6 +139,14 @@ describe("one task that does two things", () => {
     expect(covers(second, "egress rules", kept)).toBe(kept[0]);
   });
 
+  test("covers a task whose title sits inside the kept title, as in the second live run", () => {
+    const kept = [item("n8n", "Ensure n8n and egress rules survive reboot on LXC 224", "Set `Restart=always` in `n8n.service` and ensure `n8n-egress.service` is enabled and configured to reload rules on boot. Verify that the egress rules are reloaded automatically after reboot by checking the active state of `n8n-egress.service` and confirming that the firewall rules are intact.")];
+    const second = t("Ensure egress rules on LXC 224 survive reboot", "Ensure that the egress rules defined by `n8n-egress.service` are reloaded automatically after a reboot. This can be achieved by ensuring that the service is configured to reload its rules upon startup, or by using a systemd service that triggers the rule reload during boot. Additionally, verify that the egress rules are not dependent on transient configurations that may be lost during reboot.");
+    expect(covers(second, "egress rules", kept)).toBe(kept[0]);
+    expect(covers({ ...second, body: `${second.body} Do it on LXC 225.` }, "egress rules", kept)).toBeUndefined();
+    expect(covers({ ...second, name: "Keep egress rules on LXC 224" }, "egress rules", [item("n8n", "Remove n8n egress rules on LXC 224", kept[0]!.item.body)])).toBeUndefined();
+  });
+
   test("does not cover a task for a thing it never names, though the words match", () => {
     const kept = [item("logs", "Move logs", "Move the logs to the new disk and update the mount for them.")];
     expect(covers(t("Move backups", "Move the backups to the new disk and update the mount for them."), "backups", kept)).toBeUndefined();
