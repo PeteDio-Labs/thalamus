@@ -70,3 +70,35 @@ describe('Batcher hardening', () => {
     expect(calls.some((c) => c.includes('evil.example'))).toBe(false);
   });
 });
+
+describe('Batcher late and repeated reads', () => {
+  const results = () => new Response(JSON.stringify({ custom_id: 'a', result: { type: 'succeeded', message: { content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 1000, output_tokens: 200 } } } }) + '\n');
+  const anthropic = (u: string) => {
+    if (u.endsWith('/batches')) return Response.json({ id: 'msgbatch_late', processing_status: 'in_progress' });
+    if (u.endsWith('/results')) return results();
+    return Response.json({ processing_status: 'ended', request_counts: { succeeded: 1 }, results_url: 'https://api.anthropic.com/v1/messages/batches/msgbatch_late/results' });
+  };
+  const cost = ((1000 * 1 + 200 * 5) / 1e6) * 0.5;
+
+  test('a first read after 26 hours still returns the texts and records the cost once', async () => {
+    let clock = now;
+    const tracker = new Tracker({ line: () => {} });
+    const fetchImpl = (async (u: string) => anthropic(u)) as unknown as typeof fetch;
+    const b = new Batcher({ getKey: () => 'sk-test-key-000000000000', setups: { haiku: setup }, tracker, capUsd: 50, fetchImpl, now: () => clock });
+    await b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }]);
+    clock = new Date(now.getTime() + 27 * 3_600_000);
+    const done = await b.fetch('msgbatch_late');
+    expect(done.ok && done.results?.map((r) => r.text)).toEqual(['hi']);
+    expect(tracker.monthSpend(['haiku'], clock)).toBeCloseTo(cost, 8);
+    expect(await b.fetch('msgbatch_late')).toMatchObject({ ok: false, status: 409 });
+    expect(tracker.monthSpend(['haiku'], clock)).toBeCloseTo(cost, 8);
+  });
+
+  test('two reads at once after a restart record the cost once', async () => {
+    const { b, tracker } = mk(50, anthropic);
+    const hint = { caller: 'judge', provider: 'haiku' as const };
+    const rs = await Promise.all([b.fetch('msgbatch_late', hint), b.fetch('msgbatch_late', hint)]);
+    expect(rs.filter((r) => r.ok).length).toBe(1);
+    expect(tracker.monthSpend(['haiku'], now)).toBeCloseTo(cost, 8);
+  });
+});
