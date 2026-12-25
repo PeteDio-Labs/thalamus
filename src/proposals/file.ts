@@ -5,7 +5,9 @@
  * output, so every string is escaped before it becomes HTML.
  */
 import { createHash } from "node:crypto";
+import { parseArgs } from "node:util";
 import type { Result } from "./check";
+import { cloneDesk, fileThroughDesk } from "./desk";
 import { SECRETS } from "./secrets";
 
 export interface Intent {
@@ -57,12 +59,21 @@ export function toIntents(r: Result, now: Date): Intent[] {
 }
 
 if (import.meta.main) {
-  const path = process.argv[2];
-  if (!path) {
-    console.error("file-proposal: give the path of proposal.json");
+  const { values, positionals } = parseArgs({ args: process.argv.slice(2), allowPositionals: true, options: { desk: { type: "string" }, "idea-by": { type: "string", default: "claude" } } });
+  const path = positionals[0];
+  const ideaBy = values["idea-by"];
+  if (!path || (ideaBy !== "pedro" && ideaBy !== "claude")) {
+    console.error("file-proposal: proposal.json [--desk <petedio-pm clone>] [--idea-by pedro|claude]");
     process.exit(2);
   }
-  const intents = toIntents((await Bun.file(path).json()) as Result, new Date());
+  const result = (await Bun.file(path).json()) as Result;
+  if (values.desk) {
+    const filed = fileThroughDesk(result, cloneDesk(values.desk), ideaBy, new Date());
+    console.log(`file-proposal: ${filed.say}`);
+    // 3 means "run me again": the drain has not finished.
+    process.exit(filed.done ? 0 : 3);
+  }
+  const intents = toIntents(result, new Date());
   console.error(`file-proposal: built ${intents.length} create intents; nothing is queued until queue.py adds them`);
   console.log(JSON.stringify(intents, null, 2));
 }

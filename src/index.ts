@@ -5,6 +5,7 @@ import { ConfigError, loadConfig } from "./config";
 import { IDLE_TIMEOUT_SECONDS, withIdleLift } from "./serve-options";
 import { getLlm } from "./llm/runtime";
 import { laneFetch, parseLaneAuth } from "./llm/laneAuth";
+import { SharedUse } from "./sharedUse";
 import { Metrics, createMetricsApp } from "./metrics";
 import { DoorConfigError, loadDoors } from "./doors";
 import { createProposalRoute, loadProposals } from "./proposals/route";
@@ -38,11 +39,13 @@ try {
   const callers = parseCallerTokens(process.env.LLM_CALLER_TOKENS);
   callers.aliases = parseCallerAliases(process.env.LLM_CALLER_ALIASES, callers);
   console.log(`caller tokens: ${callers.entries.length} per-caller (${callers.entries.map((e) => e.caller).join(", ") || "none"}); ${callers.aliases.size} aliases; legacy LLM_ASK_TOKEN ${process.env.LLM_ASK_TOKEN ? "set" : "unset"}`);
+  const sharedUse = new SharedUse();
   const llm = {
     gateway,
     tracker,
     askToken: process.env.LLM_ASK_TOKEN ?? "",
     callers,
+    sharedUse,
     batcher,
     capUsd,
     links: () => links.last,
@@ -68,7 +71,7 @@ try {
     if (!/^\d+$/.test(metricsPort) || Number(metricsPort) < 1 || Number(metricsPort) > 65535 || Number(metricsPort) === config.port) throw new ConfigError(`LLM_METRICS_PORT must be 1-65535 and differ from PORT, got "${metricsPort.slice(0, 20)}"`);
     // A bind failure must not take the API listener down with it: log it, and the scrape reads as down until a
     // retry binds. At boot the address can arrive after the service starts.
-    const metrics = new Metrics({ tracker, gateway, capUsd, pool, cortex, links: () => links.last, ollamaUrl });
+    const metrics = new Metrics({ tracker, gateway, capUsd, pool, cortex, links: () => links.last, ollamaUrl, sharedUse });
     const hostname = process.env.LLM_METRICS_BIND || "127.0.0.1";
     void retryUntil(() => {
       try {

@@ -6,6 +6,7 @@ import { HOSTED, type CallRecord } from "./llm/types";
 import type { Cortex, Override } from "./cortex/cortex";
 import type { CoderAuth } from "./cortex/openai";
 import { JOB_NAME } from "./jobs";
+import type { SharedUse } from "./sharedUse";
 
 export interface Llm {
   gateway: Gateway;
@@ -14,6 +15,8 @@ export interface Llm {
   askToken: string;
   /** Per-caller bearers (LLM_CALLER_TOKENS). A matching token fixes the audit `caller`. */
   callers?: CallerAuth;
+  /** Counts the requests that used `askToken`. */
+  sharedUse?: SharedUse;
   capUsd: number;
   /** The hosted batch lane, present when the hosted lanes are on. */
   batcher?: Batcher;
@@ -34,6 +37,10 @@ const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
  */
 function authenticate(req: Request, llm: Llm): Identity | null {
   return identify(req, llm.callers, llm.askToken);
+}
+
+function noteShared(llm: Llm, id: Identity, route: string, caller = "-"): void {
+  if (id.kind === "legacy") llm.sharedUse?.note(route, caller);
 }
 
 function callerFor(id: Identity, bodyCaller: unknown, callers?: CallerAuth): { caller: string } | { error: Response } {
@@ -71,6 +78,7 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
   const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
+  noteShared(llm, id, "/v1/ask", who.caller);
   if (b.provider !== "ollama" && b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be ollama, haiku, sonnet or opus" }, { status: 400 });
   // A local model costs nothing per token, so it takes a prompt up to a 16K to 32K window (PET-1237). Hosted stays short.
   const maxPrompt = b.provider === "ollama" ? 60_000 : 20_000;
@@ -125,6 +133,7 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
   const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
+  noteShared(llm, id, "/v1/chat", who.caller);
   const objs = (v: unknown, max: number) => Array.isArray(v) && v.length <= max && v.every((x) => x && typeof x === "object" && !Array.isArray(x));
   if (!objs(b.messages, 200) || (b.messages as unknown[]).length === 0) return Response.json({ error: "messages must be 1-200 objects" }, { status: 400 });
   if (b.tools !== undefined && !objs(b.tools, 50)) return Response.json({ error: "tools must be up to 50 objects" }, { status: 400 });
@@ -159,13 +168,17 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
 
 /** GET /v1/cortex. The pool's status for a service caller (the lab MCP's cortex_status). Same bearer and body as the Access route. */
 export function handleCortexStatus(req: Request, llm: Llm): Response {
-  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  noteShared(llm, id, "/v1/cortex");
   return Response.json(llm.cortex!.status());
 }
 
 /** POST /v1/mode. Force the pool into `coding` or `normal` for 1-480 minutes, or hand it back with `auto`. Same bearer as /v1/ask. */
 export async function handleMode(req: Request, llm: Llm): Promise<Response> {
-  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  noteShared(llm, id, "/v1/mode");
   let b: Record<string, unknown>;
   try {
     b = (await req.json()) as Record<string, unknown>;
@@ -203,6 +216,9 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
     const caller = id0.kind === "caller" ? (asked ?? id0.caller) : asked;
     const provider = q.get("provider");
     const hint = caller && CALLER.test(caller) && (provider === "haiku" || provider === "sonnet" || provider === "opus") ? { caller, provider: provider as "haiku" | "sonnet" | "opus" } : undefined;
+    // The query names the caller unchecked, so a name that has its own token is not counted as its holder.
+    const owned = llm.callers?.entries.some((e) => e.caller === asked) || (asked !== null && llm.callers?.aliases?.has(asked));
+    noteShared(llm, id0, "/v1/batch", asked && CALLER.test(asked) && !owned ? asked : "-");
     const r = await llm.batcher.fetch(id, hint);
     return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 200 : r.status });
   }
@@ -220,6 +236,7 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
   if (unknown.length) return Response.json({ error: `unknown field: ${unknown[0]}` }, { status: 400 });
   const who = callerFor(id0, b.caller, llm.callers);
   if ("error" in who) return who.error;
+  noteShared(llm, id0, "/v1/batch", who.caller);
   if (b.provider !== "haiku" && b.provider !== "sonnet" && b.provider !== "opus") return Response.json({ error: "provider must be haiku, sonnet or opus" }, { status: 400 });
   if (!Array.isArray(b.requests) || b.requests.length < 1 || b.requests.length > 100) return Response.json({ error: "requests must be 1-100 objects" }, { status: 400 });
   const items = [] as Array<{ id: string; prompt: string; system?: string; maxTokens?: number }>;
@@ -261,6 +278,7 @@ export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
   // A per-caller token fixes the caller, as on /v1/ask: a body that names another one is a 403.
   const who = callerFor(id, b.caller, llm.callers);
   if ("error" in who) return who.error;
+  noteShared(llm, id, "/v1/record", who.caller);
   if (typeof b.model !== "string" || !/^[\w.-]{1,60}$/.test(b.model)) return Response.json({ error: "model must match [A-Za-z0-9_.-], 1-60 chars" }, { status: 400 });
   if (b.effort !== "low" && b.effort !== "medium" && b.effort !== "high") return Response.json({ error: "effort must be low, medium or high" }, { status: 400 });
   if (typeof b.seconds !== "number" || !Number.isFinite(b.seconds) || b.seconds < 0 || b.seconds > 7200) return Response.json({ error: "seconds must be 0-7200" }, { status: 400 });
@@ -296,7 +314,9 @@ export async function handleRecord(req: Request, llm: Llm): Promise<Response> {
  * batch's reservation counts as spent.
  */
 export function handleUsage(req: Request, llm: Llm): Response {
-  if (!authenticate(req, llm)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  noteShared(llm, id, "/v1/usage");
   const now = new Date();
   const spent = llm.tracker.monthSpend(HOSTED, now);
   return Response.json({ month: now.toISOString().slice(0, 7), capUsd: llm.capUsd, hostedSpendUsd: spent, remainingUsd: Math.max(0, llm.capUsd - spent) });
