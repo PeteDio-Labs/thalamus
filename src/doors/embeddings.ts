@@ -117,6 +117,6 @@ export class EmbeddingsDoor {
       auditDoor(tracker, caller, lane.model ?? this.o.model, lane.name, started, input, { result: 'ok', tokensIn: tokens, responseHash: sha(text), responseChars: text.length });
       return new Response(text, { headers: { 'content-type': 'application/json' } });
     }
-    return fail(502, 'no embedding lane could serve the request', `every lane refused: ${last}`);
+    return fail(502, 'every embedding lane refused the request', `every lane refused: ${last}`);
   }
 }
