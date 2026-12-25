@@ -97,6 +97,7 @@ describe("gate", () => {
     expect(refusal({ ...goodCheck, reads: "" }, check, verdicts, "", [])).toContain("what it reads");
     expect(refusal(goodCheck, check, verdicts, "", [goodCheck.reads])).toContain("same thing");
     expect(refusal({ ...goodCheck, reads: "nft list ruleset", fails_when: "the egress rules table is missing" }, check, verdicts, "", [])).toBeNull();
+    expect(refusal({ ...goodCheck, reads: "cat /etc/hostname", fails_when: "no rules" }, check, verdicts, "", [])).toContain("names");
     expect(refusal({ ...goodCheck, body: "Run it on 192.168.50.99." }, check, verdicts, "LXC 224", [])).toContain("192");
     expect(refusal({ ...goodCheck, body: "Run it on LXC 224." }, check, verdicts, "LXC 224", [])).toBeNull();
     expect(refusal({ ...goodCheck, body: "Run it on LXC 22." }, check, verdicts, "LXC 224", [])).toContain("22");
