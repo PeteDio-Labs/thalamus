@@ -107,6 +107,28 @@ const names = (text: string, subject: string) => {
   return words(subject).some((w) => have.has(w));
 };
 
+/** A kept change task. */
+export interface Kept {
+  item: Item;
+}
+
+/**
+ * The kept change task that already does this one. A live run kept "start n8n and apply its egress rules at
+ * boot" twice, once for each of the two things it covers (PET-1268). It is the same task when it names this
+ * thing and holds most of the shorter text's words. Two tasks that share a template, and each name only their
+ * own thing, are two tasks.
+ */
+export function covers(t: Ticket, subject: string, kept: Kept[]): Kept | undefined {
+  const mine = `${t.name} ${t.body}`;
+  const x = new Set(words(mine));
+  return kept.find((k) => {
+    const theirs = `${k.item.name} ${k.item.body}`;
+    if (!names(theirs, subject)) return false;
+    const y = new Set(words(theirs));
+    return [...x].filter((w) => y.has(w)).length >= 0.65 * Math.min(x.size, y.size);
+  });
+}
+
 /** The checks that need no model. Returns why the ticket is refused, or null. */
 export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: string, otherReads: string[]): string | null {
   if (!t.claims.length) return "names no claim";
@@ -172,28 +194,38 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
   const items: Item[] = [];
   const held: Held[] = [];
   const reads: string[] = [];
+  const kept: Kept[] = [];
   const extraSkills = topics(goal);
   for (const need of needs) {
     const system = [STEP.ticket, ...(need.kind === "check" ? [STEP.check] : []), ...extraSkills].join("\n\n");
     const known = `${goal}\n${need.result}\n${facts}`;
     let ticket: Ticket | null = null;
+    let twin: Kept | undefined;
     let why: string | null = facts ? "the writer gave no readable ticket" : "no claim passed the fact check";
     for (let attempt = 0; facts && why !== null && attempt <= MAX_REWRITES; attempt++) {
       const again = attempt ? `\n\nA first try was refused: ${why}` : "";
       const reply = await ask({ lane: lanes.draft, system, prompt: `Claims:\n${facts}\n\nGoal: ${goal}\n\nRequired result: ${need.result}${again}`, jsonSchema: TICKET_SCHEMA, ...SHORT });
       ticket = readTicket(reply.text);
       if (!ticket) continue;
+      twin = need.kind === "change" ? covers(ticket, need.subject, kept) : undefined;
+      if (twin) break;
       why = refusal(ticket, need, verdicts, known, reads);
       if (why !== null) continue;
       const cited = ticket.claims.map((n) => `- ${verdicts[n - 1]!.claim.text}`).join("\n");
       const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}\n${ticket.reads}\n${ticket.fails_when}`, lanes.check, reply.model, ask);
       why = r.passed ? null : r.why || "the judge rejected the ticket text";
     }
+    // The need is met by the task already kept, so nothing is written twice.
+    if (twin) {
+      draft.items.push(twin.item);
+      continue;
+    }
     const how = ticket?.reads ? `\nReads: ${ticket.reads}. Fails when: ${ticket.fails_when}.` : "";
     const item = { name: ticket?.name ?? need.result, body: `${ticket?.body ?? ""}${how}`, claims: ticket?.claims ?? [] };
     if (why === null) {
       items.push(item);
       if (need.kind === "check") reads.push(ticket!.reads.trim());
+      else kept.push({ item });
     } else held.push({ ...item, why });
     draft.items.push(item);
   }

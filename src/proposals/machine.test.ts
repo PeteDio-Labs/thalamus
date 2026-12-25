@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Ask, Verdict } from "./check";
-import { interleave, plan, readNeeds, refusal, withChecks, type Need, type Ticket } from "./machine";
+import { covers, interleave, plan, readNeeds, refusal, withChecks, type Need, type Ticket } from "./machine";
 import { topics } from "./skills";
 
 const goal = "Make sure n8n and its egress rules survive a reboot, with a check";
@@ -125,4 +125,25 @@ test("a topic skill loads only when the goal uses one of its words", () => {
   expect(topics("survive a reboot")).toHaveLength(1);
   expect(topics("add a backup job")).toHaveLength(0);
   expect(() => topics("x", ["no front matter"])).toThrow("when:");
+});
+
+describe("one task that does two things", () => {
+  const item = (name: string, body: string) => ({ item: { name, body, claims: [1] } });
+  const t = (name: string, body: string) => ({ name, body, reads: "", fails_when: "", claims: [1] });
+
+  test("covers the second need, as in the live run", () => {
+    const kept = [item("Add systemd unit to LXC 224 to ensure n8n and egress rules survive reboot", "Create a systemd unit on LXC 224 that starts n8n and applies its egress rules at boot, ensuring they are reloaded or reconfigured if the guest is restarted.")];
+    const second = t("Ensure n8n and egress rules on LXC 224 survive reboot", "Create a systemd unit on LXC 224 that configures n8n and its egress rules at boot, ensuring they are reloaded or re-applied after each reboot. The unit should be enabled and set to restart on failure. After reboot, verify that n8n is running and that the egress rules are in place by querying the running system (e.g., via a health check or firewall status).");
+    expect(covers(second, "egress rules", kept)).toBe(kept[0]);
+  });
+
+  test("does not cover a task for a thing it never names, though the words match", () => {
+    const kept = [item("Move logs", "Move the logs to the new disk and update the mount for them.")];
+    expect(covers(t("Move backups", "Move the backups to the new disk and update the mount for them."), "backups", kept)).toBeUndefined();
+  });
+
+  test("does not cover different work on the same thing", () => {
+    const kept = [item("Move logs", "Move the logs and backups to the new disk.")];
+    expect(covers(t("Encrypt backups", "Encrypt the backups with a key held in Vault before upload."), "backups", kept)).toBeUndefined();
+  });
 });
