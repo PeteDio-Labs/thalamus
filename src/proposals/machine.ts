@@ -106,24 +106,29 @@ const names = (text: string, subject: string) => {
   const have = new Set(words(text));
   return words(subject).some((w) => have.has(w));
 };
+const namesAll = (text: string, subject: string) => {
+  const have = new Set(words(text));
+  return words(subject).every((w) => have.has(w));
+};
 
 /** A kept change task. */
 export interface Kept {
   item: Item;
+  subject: string;
 }
 
 /**
  * The kept change task that already does this one. A live run kept "start n8n and apply its egress rules at
- * boot" twice, once for each of the two things it covers (PET-1268). It is the same task when it names this
- * thing and holds most of the shorter text's words. Two tasks that share a template, and each name only their
- * own thing, are two tasks.
+ * boot" twice, once for each of the two things it covers (PET-1268). It is the same task only when each of the
+ * two texts names both things, every word of each, and they share most of the shorter text's words. One shared
+ * word ("rules") or one passing mention is not enough, because a wrong match drops real work.
  */
 export function covers(t: Ticket, subject: string, kept: Kept[]): Kept | undefined {
   const mine = `${t.name} ${t.body}`;
   const x = new Set(words(mine));
   return kept.find((k) => {
     const theirs = `${k.item.name} ${k.item.body}`;
-    if (!names(theirs, subject)) return false;
+    if (!namesAll(theirs, subject) || !namesAll(mine, k.subject)) return false;
     const y = new Set(words(theirs));
     return [...x].filter((w) => y.has(w)).length >= 0.65 * Math.min(x.size, y.size);
   });
@@ -149,7 +154,8 @@ export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: strin
 }
 
 export interface Plan extends Result {
-  needs: Array<Need & { met: boolean }>;
+  /** `coveredBy` names the kept task that meets this ask, when it got no task of its own. */
+  needs: Array<Need & { met: boolean; coveredBy?: string }>;
   sources: Chunk[];
 }
 
@@ -195,6 +201,7 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
   const held: Held[] = [];
   const reads: string[] = [];
   const kept: Kept[] = [];
+  const coveredBy = new Map<Need, string>();
   const extraSkills = topics(goal);
   for (const need of needs) {
     const system = [STEP.ticket, ...(need.kind === "check" ? [STEP.check] : []), ...extraSkills].join("\n\n");
@@ -217,6 +224,7 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
     }
     // The need is met by the task already kept, so nothing is written twice.
     if (twin) {
+      coveredBy.set(need, twin.item.name);
       draft.items.push(twin.item);
       continue;
     }
@@ -225,12 +233,12 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
     if (why === null) {
       items.push(item);
       if (need.kind === "check") reads.push(ticket!.reads.trim());
-      else kept.push({ item });
+      else kept.push({ item, subject: need.subject });
     } else held.push({ ...item, why });
     draft.items.push(item);
   }
   // A judge that was refused for time reads as a failed claim or ticket, so say what happened.
   if (late()) throw new Error("the run passed its time limit");
-  const met = needs.map((n, i) => ({ ...n, met: items.includes(draft.items[i]!) }));
+  const met = needs.map((n, i) => ({ ...n, met: items.includes(draft.items[i]!), ...(coveredBy.has(n) ? { coveredBy: coveredBy.get(n) } : {}) }));
   return { draft, verdicts, items, held, passed: met.every((n) => n.met), needs: met, sources: chunks };
 }
