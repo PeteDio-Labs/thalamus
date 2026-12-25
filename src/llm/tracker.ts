@@ -1,3 +1,4 @@
+import type { Provider } from './types';
 /**
  * The call tracker. Every model call writes one record here, whatever its result.
  *
@@ -35,6 +36,10 @@ export class Tracker {
   private spend = new Map<string, number>();
   /** USD held for batches that have not finished. It counts against the hosted cap until the batch is read. */
   private reserved = 0;
+  /** Batch records whose cost `restoreSpend` added back, so a read after a restart does not add it twice. */
+  private restoredBatch = new Set<string>();
+  /** Who owns each batch the restored records name. It outranks the name a reader gives. */
+  private restoredOwner = new Map<string, { caller: string; provider: Provider }>();
   private listeners: Array<(r: CallRecord) => void> = [];
   constructor(private opts: TrackerOptions = {}) {}
 
@@ -45,6 +50,15 @@ export class Tracker {
 
   reserve(usd: number): void {
     this.reserved += usd;
+  }
+
+  /** True when the restored spend already holds this batch record. */
+  batchOwner(batchId: string): { caller: string; provider: Provider } | undefined {
+    return this.restoredOwner.get(batchId);
+  }
+
+  wasRestored(id: string): boolean {
+    return this.restoredBatch.has(id);
   }
 
   release(usd: number): void {
@@ -133,6 +147,10 @@ export class Tracker {
             if (typeof r.id === 'string') {
               if (ids.has(r.id)) continue;
               ids.add(r.id);
+              if (typeof r.batchId === 'string' && typeof r.caller === 'string') {
+                this.restoredBatch.add(r.id);
+                this.restoredOwner.set(r.batchId, { caller: r.caller, provider: r.provider as Provider });
+              }
             }
             const k = `${month}|${r.provider}`;
             this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);

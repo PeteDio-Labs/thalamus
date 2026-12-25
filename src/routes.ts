@@ -219,7 +219,9 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
     // The query names the caller unchecked, so a name that has its own token is not counted as its holder.
     const owned = llm.callers?.entries.some((e) => e.caller === asked) || (asked !== null && llm.callers?.aliases?.has(asked));
     noteShared(llm, id0, "/v1/batch", asked && CALLER.test(asked) && !owned ? asked : "-");
-    const r = await llm.batcher.fetch(id, hint);
+    // A per-caller token reads its own batches and its aliases'. The shared token cannot read a batch of a caller that has its own token.
+    const mayRead = (owner: string) => (id0.kind === "caller" ? mayClaim(llm.callers, id0.caller, owner) : !(llm.callers?.entries.some((e) => e.caller === owner) || llm.callers?.aliases?.has(owner)));
+    const r = await llm.batcher.fetch(id, hint, mayRead);
     return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 200 : r.status });
   }
   if (req.method !== "POST" || pathname !== "/v1/batch") return Response.json({ error: "not found" }, { status: 404 });
