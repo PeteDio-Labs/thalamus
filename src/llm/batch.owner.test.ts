@@ -45,4 +45,19 @@ describe('batch owner', () => {
     expect(r.ok && r.results?.map((x) => x.text)).toEqual(['hi']);
     expect(after.monthSpend(['haiku'], at)).toBeCloseTo(spent, 8);
   });
+
+  test('after a restart, a batch charged before keeps its owner and is not charged under another name', async () => {
+    const at = new Date();
+    const lines: string[] = [];
+    await mkBatcher(new Tracker({ line: (l) => lines.push(l) })).fetch('msgbatch_own', { caller: 'judge', provider: 'haiku' });
+    const loki = (async () => Response.json({ data: { result: [{ values: lines.map((l) => ['0', l]) }] } })) as unknown as typeof fetch;
+    const tracker = new Tracker({ line: () => {}, lokiQueryUrl: 'http://loki/q', fetchImpl: loki });
+    await tracker.restoreSpend(at);
+    const spent = tracker.monthSpend(['haiku'], at);
+    const batcher = mkBatcher(tracker);
+    const other = await batcher.fetch('msgbatch_own', { caller: 'other', provider: 'haiku' }, (o) => o === 'other');
+    expect(other).toMatchObject({ ok: false, status: 404 });
+    expect((await batcher.fetch('msgbatch_own', { caller: 'judge-alias', provider: 'haiku' })).ok).toBe(true);
+    expect(tracker.monthSpend(['haiku'], at)).toBeCloseTo(spent, 8);
+  });
 });

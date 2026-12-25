@@ -136,7 +136,8 @@ export class Batcher {
     const f = this.o.fetchImpl ?? fetch;
     const key = this.o.getKey();
     if (!key) return { ok: false, status: 503, error: 'anthropic key is not loaded from Vault' };
-    const meta = this.pending.get(batchId) ?? (hint ? { caller: hint.caller, provider: hint.provider, reservedUsd: 0, at: Date.now(), prompts: new Map<string, number>(), done: false } : null);
+    const known = this.o.tracker.batchOwner(batchId) ?? hint;
+    const meta = this.pending.get(batchId) ?? (known ? { caller: known.caller, provider: known.provider, reservedUsd: 0, at: Date.now(), prompts: new Map<string, number>(), done: false } : null);
     if (!meta) return { ok: false, status: 404, error: 'unknown batch: the gateway restarted; pass caller and provider' };
     // The same answer as an unknown id, so a caller cannot tell that another caller's batch exists.
     if (!mayRead(meta.caller)) return { ok: false, status: 404, error: 'unknown batch: the gateway restarted; pass caller and provider' };
