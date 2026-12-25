@@ -58,6 +58,8 @@ export interface CallRecord {
   hops?: string[];
   /** The job class, when the caller named one. */
   job?: string;
+  /** The Anthropic batch a record came from. Only the batch lane sets it. */
+  batchId?: string;
   /** True on the second attempt of an idempotent call whose first attempt timed out. */
   retry?: boolean;
   promptHash: string;

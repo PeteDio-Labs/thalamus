@@ -35,6 +35,8 @@ export class Tracker {
   private spend = new Map<string, number>();
   /** USD held for batches that have not finished. It counts against the hosted cap until the batch is read. */
   private reserved = 0;
+  /** Batch records whose cost `restoreSpend` added back, so a read after a restart does not add it twice. */
+  private restoredBatch = new Set<string>();
   private listeners: Array<(r: CallRecord) => void> = [];
   constructor(private opts: TrackerOptions = {}) {}
 
@@ -45,6 +47,11 @@ export class Tracker {
 
   reserve(usd: number): void {
     this.reserved += usd;
+  }
+
+  /** True when the restored spend already holds this batch record. */
+  wasRestored(id: string): boolean {
+    return this.restoredBatch.has(id);
   }
 
   release(usd: number): void {
@@ -133,6 +140,7 @@ export class Tracker {
             if (typeof r.id === 'string') {
               if (ids.has(r.id)) continue;
               ids.add(r.id);
+              if (typeof r.batchId === 'string') this.restoredBatch.add(r.id);
             }
             const k = `${month}|${r.provider}`;
             this.spend.set(k, (this.spend.get(k) ?? 0) + r.costUsd);
