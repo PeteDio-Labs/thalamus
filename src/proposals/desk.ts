@@ -31,6 +31,8 @@ const key = (text: string) => /^(?:already )?created (PET-\d+)$/.exec(String((JS
 export function fileThroughDesk(r: Result, desk: Desk, ideaBy: "pedro" | "claude", now: Date): Filed {
   const intents = toIntents(r, now);
   desk.run(["git", "pull", "-q", "--ff-only"]);
+  // A push that failed leaves a local commit. Reading it would report work the desk never got.
+  if (desk.run(["git", "status", "--porcelain"]) || desk.run(["git", "rev-list", "@{upstream}..HEAD"])) throw new Error("the clone holds work that origin/main lacks; push or reset it, then run again");
   const at = (i: Intent, sub: string) => desk.read(`queue/${sub}/${i.id}.json`);
 
   const failed = intents.filter((i) => at(i, "failed") !== null);
@@ -44,15 +46,25 @@ export function fileThroughDesk(r: Result, desk: Desk, ideaBy: "pedro" | "claude
     return { done: false, say: `queued ${intents.length} create intents; run again after the drain to open the change` };
   }
 
-  const keys = intents.map((i) => {
+  const made: string[] = [];
+  for (const i of intents) {
     const text = at(i, "done");
-    return text === null ? undefined : key(text);
-  });
-  const made = keys.filter((k): k is string => k !== undefined);
+    if (text === null) continue;
+    const k = key(text);
+    // The drain is finished with it, so another run would wait forever.
+    if (!k) throw new Error(`queue/done/${i.id}.json names no item key; find the item, then open the change by hand`);
+    made.push(k);
+  }
   if (made.length !== intents.length) return { done: false, say: `${made.length} of ${intents.length} items exist; run again after the drain` };
 
-  const held = desk.run(["python3", "scripts/change.py", "lookup", made[0]!]);
-  if (/^CHG-\d{4}$/.test(held)) return { done: true, say: `${held} already holds these items`, change: held, keys: made };
+  // Closed changes count too, or a rerun after the close would open a second one for finished items.
+  for (const path of desk.run(["git", "ls-files", "changes/CHG-*.json"]).split("\n")) {
+    const c = JSON.parse(desk.read(path) ?? "{}") as { id?: string; pets?: string[] };
+    const has = made.filter((k) => c.pets?.includes(k));
+    if (!has.length) continue;
+    if (has.length !== made.length) throw new Error(`${c.id} holds only ${has.join(", ")} of ${made.join(", ")}; fix the change by hand`);
+    return { done: true, say: `${c.id} already holds these items`, change: c.id!, keys: made };
+  }
 
   // Model text: one line, within the registry's limits, and marked as unchecked.
   const rollback = `Unchecked GPU draft: ${r.draft.rollback.replace(/[\p{Cc}\s]+/gu, " ").trim() || "none written"}`.slice(0, 300);
