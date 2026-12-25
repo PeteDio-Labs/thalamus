@@ -10,7 +10,7 @@ import { ConfigError } from "../config";
 import type { Gateway } from "../llm/gateway";
 import type { Ask } from "./check";
 import { plan } from "./machine";
-import { recall, RECALL_K } from "./pack";
+import { recall, RECALL_K, wholeDoc } from "./pack";
 
 export interface ProposalConfig {
   auth: CallerAuth;
@@ -53,7 +53,7 @@ export function createProposalRoute(cfg: ProposalConfig, gateway: Pick<Gateway, 
       return { text: r.text, model: r.record.model };
     };
     try {
-      const result = await plan(goal, cfg.lanes, { ask, search: (q) => recall(cfg.searchUrl, cfg.searchToken, q, RECALL_K, f) });
+      const result = await plan(goal, cfg.lanes, { ask, search: (q) => recall(cfg.searchUrl, cfg.searchToken, q, RECALL_K, f), whole: (d) => wholeDoc(cfg.searchUrl, cfg.searchToken, d, f) });
       console.log(JSON.stringify({ event: "proposal", caller: id.caller, chunks: result.sources.length, claims: result.verdicts.length, passed: result.verdicts.filter((v) => v.passed).length, needs: result.needs.length, items: result.items.length, held: result.held.length }));
       return Response.json(result);
     } catch (e) {

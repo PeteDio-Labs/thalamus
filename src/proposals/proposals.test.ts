@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { cite, draftSchema, judge, parseDraft, quoteProblem, readDraft, type Ask } from "./check";
 import { gatewayAsk } from "./gateway-ask";
-import { PACK_CHARS, PACK_CHUNKS, pack, prometheus, recall, recallMode, split } from "./pack";
+import { DOC_CHARS, mainDoc, PACK_CHARS, PACK_CHUNKS, wholeDoc, pack, prometheus, recall, recallMode, split } from "./pack";
 
 const chunks = [{ id: "C1", ref: "recall:vault:Systems/backups.md", text: "The nightly backup job runs on pve03\nand skips guest 223 since November." }];
 const claim = { text: "Backups skip guest 223", chunk: "C1", quote: "runs on pve03 and skips guest 223" };
@@ -13,7 +13,7 @@ describe("pack", () => {
   });
 
   test("stops at the chunk and character budgets and says what it dropped", () => {
-    const many = pack(Array.from({ length: 12 }, (_, i) => ({ ref: `r${i}`, text: "x" })));
+    const many = pack(Array.from({ length: PACK_CHUNKS + 4 }, (_, i) => ({ ref: `r${i}`, text: "x" })));
     expect([many.chunks.length, many.dropped]).toEqual([PACK_CHUNKS, 4]);
     const big = pack([{ ref: "big", text: "y".repeat(40_000) }]);
     expect(big.chunks.reduce((n, c) => n + c.text.length, 0)).toBeLessThanOrEqual(PACK_CHARS);
@@ -98,4 +98,23 @@ test("a claim that names the wrong source is pointed at the one holding its quot
   expect(cite(claim("3", "This sentence is in no source at all."), chunks).chunk).toBe("3");
   expect(cite(claim("9", "The fence"), chunks).chunk).toBe("9"); // too short to place
   expect(draftSchema(chunks).properties.claims.items.properties.chunk as unknown).toEqual({ type: "string", enum: ["C1", "C2"] });
+});
+
+describe("a whole document", () => {
+  const s = (ref: string, text = "t") => ({ ref, text });
+  const doc = "repo:r/docs/n8n.md";
+
+  test("is chosen when the searches keep landing on it, counting each section once", () => {
+    expect(mainDoc([[s(`recall:${doc}#2`), s("recall:vault:Hosts/224.md#0")], [s(`recall:${doc}#2`), s(`recall:${doc}#6`)], [s(`recall:${doc}#1`)]])).toBe(doc);
+    expect(mainDoc([[s(`recall:${doc}#2`)], [s(`recall:${doc}#2`), s(`recall:${doc}#6`), s("recall:plane:PET-1#0"), s("live:prometheus:up")]])).toBeNull();
+  });
+
+  test("is read in order, and left to search when it is long", async () => {
+    const urls: string[] = [];
+    const answer = (chunks: unknown, status = 200) => async (url: string) => (urls.push(url), Response.json({ chunks }, { status }));
+    expect(await wholeDoc("http://r/", "t", doc, answer([{ id: `${doc}#0`, text: "a" }, { id: `${doc}#1`, text: "b" }]))).toEqual([s(`recall:${doc}#0`, "a"), s(`recall:${doc}#1`, "b")]);
+    expect(urls[0]).toBe("http://r/api/doc?source=repo&ref=r%2Fdocs%2Fn8n.md");
+    expect(await wholeDoc("http://r", "t", doc, answer([{ id: `${doc}#0`, text: "x".repeat(DOC_CHARS + 1) }]))).toEqual([]);
+    await expect(wholeDoc("http://r", "t", doc, answer([], 404))).rejects.toThrow("answered 404");
+  });
 });

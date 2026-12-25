@@ -18,10 +18,11 @@ export interface Source {
   header?: string;
 }
 
-/** Recall's longest chunk. Eight of these fit the gateway's 20,000-character prompt with room for instructions. */
+/** Recall's longest chunk. PACK_CHARS keeps a pack inside the gateway's 20,000-character prompt. */
 export const CHUNK_CHARS = 1800;
 export const PACK_CHARS = 14_400;
-export const PACK_CHUNKS = 8;
+/** Sections are often a few hundred characters, so eight of them left most of the room empty. */
+export const PACK_CHUNKS = 14;
 
 /** Splits on line breaks where it can, so a quote rarely spans two chunks. */
 export function split(text: string, max = CHUNK_CHARS): string[] {
@@ -84,6 +85,34 @@ export async function recall(base: string, token: string, query: string, k: numb
     .map((h) => ({ // Recall's chunk id names the section. It can renumber after an edit, so the pack keeps the text too.
       ref: `recall:${h.id ?? `${h.source}:${h.ref}`}`, text: h.text! }))
     .filter((s) => !HISTORY.test(s.ref));
+}
+
+/** A document is read whole only when it is this short, so one runbook cannot crowd out everything else. */
+export const DOC_CHARS = 6_000;
+/** A search that keeps landing on one document is about that document. */
+export const DOC_HITS = 3;
+
+/** The document most of the searches' hits are sections of, or null. A ref ends `#<section>`. */
+export function mainDoc(lists: Source[][]): string | null {
+  const sections = new Map<string, Set<string>>();
+  for (const s of lists.flat()) {
+    const doc = /^recall:((?:repo|vault):.+)#\d+$/.exec(s.ref)?.[1];
+    if (doc) sections.set(doc, (sections.get(doc) ?? new Set()).add(s.ref));
+  }
+  const [top] = [...sections].sort((a, b) => b[1].size - a[1].size);
+  return top && top[1].size >= DOC_HITS ? top[0] : null;
+}
+
+/** Recall's `GET /api/doc`: every section of one document, in order. Too long a document is left to search. */
+export async function wholeDoc(base: string, token: string, doc: string, f: Fetch = fetch): Promise<Source[]> {
+  const at = doc.indexOf(":");
+  const url = `${base.replace(/\/$/, "")}/api/doc?source=${doc.slice(0, at)}&ref=${encodeURIComponent(doc.slice(at + 1))}`;
+  const res = await f(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`recall answered ${res.status} for a document`);
+  const chunks = ((await res.json()) as { chunks?: Array<{ id?: unknown; text?: unknown }> }).chunks;
+  if (!Array.isArray(chunks)) throw new Error("recall answered without a chunk list");
+  const all = chunks.flatMap((c) => (typeof c.id === "string" && typeof c.text === "string" ? [{ ref: `recall:${c.id}`, text: c.text }] : []));
+  return all.reduce((n, s) => n + s.text.length, 0) <= DOC_CHARS ? all : [];
 }
 
 /** One instant query, rendered as lines of `labels = value`. An empty result is an error: it proves nothing. */
