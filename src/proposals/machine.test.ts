@@ -54,7 +54,7 @@ describe("planning machine", () => {
     const f = fake([start, { ...goodCheck, reads: "/healthz" }, goodCheck]);
     const r = await plan(plain, lanes, f);
     expect(r.passed).toBe(true);
-    expect(f.prompts.at(-2)!.prompt).toContain('A first try was refused: reads "/healthz" does not name "egress rules"');
+    expect(f.prompts.at(-2)!.prompt).toContain('A first try was refused: neither what it reads ("/healthz") nor its failing answer names "egress rules"');
   });
 
   test("an ask that no ticket meets is named, and the proposal does not pass", async () => {
@@ -62,7 +62,7 @@ describe("planning machine", () => {
     const r = await plan(plain, lanes, fake([start, bad, bad]));
     expect([r.items.length, r.passed]).toEqual([1, false]);
     expect(r.needs.map((n) => n.met)).toEqual([true, false]);
-    expect(r.held[0]!.why).toContain("does not name");
+    expect(r.held[0]!.why).toContain("names \"");
   });
 
   test("the other GPU's no holds a ticket", async () => {
@@ -96,6 +96,7 @@ describe("gate", () => {
     expect(refusal(goodCheck, check, verdicts, "", [])).toBeNull();
     expect(refusal({ ...goodCheck, reads: "" }, check, verdicts, "", [])).toContain("what it reads");
     expect(refusal(goodCheck, check, verdicts, "", [goodCheck.reads])).toContain("same thing");
+    expect(refusal({ ...goodCheck, reads: "nft list ruleset", fails_when: "the egress rules table is missing" }, check, verdicts, "", [])).toBeNull();
     expect(refusal({ ...goodCheck, body: "Run it on 192.168.50.99." }, check, verdicts, "LXC 224", [])).toContain("192");
     expect(refusal({ ...goodCheck, body: "Run it on LXC 224." }, check, verdicts, "LXC 224", [])).toBeNull();
     expect(refusal({ ...goodCheck, body: "Run it on LXC 22." }, check, verdicts, "LXC 224", [])).toContain("22");

@@ -141,7 +141,8 @@ export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: strin
   if (bad !== undefined) return verdicts[bad - 1] ? `claim ${bad} did not pass` : `cites claim ${bad}, which does not exist`;
   if (need.kind === "check") {
     if (!t.reads.trim() || !t.fails_when.trim()) return "a check must say what it reads and what answer fails it";
-    if (!names(t.reads, need.subject)) return `reads "${t.reads.slice(0, 80)}" does not name "${need.subject}"`;
+    // A command does not spell the thing out ("nft list ruleset" for egress rules), so the failing answer counts too.
+    if (!names(`${t.reads} ${t.fails_when}`, need.subject)) return `neither what it reads ("${t.reads.slice(0, 80)}") nor its failing answer names "${need.subject}"`;
     if (otherReads.includes(t.reads.trim())) return `reads the same thing as another check`;
   } else {
     if (!names(`${t.name} ${t.body}`, need.subject)) return `does not name "${need.subject}"`;
@@ -224,7 +225,9 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
       why = refusal(ticket, need, verdicts, known, reads);
       if (why !== null) continue;
       const cited = ticket.claims.map((n) => `- ${verdicts[n - 1]!.claim.text}`).join("\n");
-      const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}\n${ticket.reads}\n${ticket.fails_when}`, lanes.check, reply.model, ask);
+      // Unlabelled, a failing answer such as "ActiveState=inactive" read as something seen on the host.
+      const design = ticket.reads ? `\n\nThe check to build (a design, nothing here was observed):\nIt will read: ${ticket.reads}\nIt will call this a failure: ${ticket.fails_when}` : "";
+      const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}${design}`, lanes.check, reply.model, ask);
       why = r.passed ? null : r.why || "the judge rejected the ticket text";
     }
     // The need is met by the task already kept, so nothing is written twice.
