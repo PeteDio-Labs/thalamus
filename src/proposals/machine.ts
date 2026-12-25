@@ -107,8 +107,36 @@ const names = (text: string, subject: string) => {
   return words(subject).some((w) => have.has(w));
 };
 
+/** A kept change task and the thing it was written for. */
+export interface Kept {
+  name: string;
+  body: string;
+  subject: string;
+}
+
+/** How much of two texts' words they share, from 0 to 1. */
+function overlap(a: string, b: string) {
+  const x = new Set(words(a));
+  const y = new Set(words(b));
+  const both = [...x].filter((w) => y.has(w)).length;
+  return both ? both / (x.size + y.size - both) : 0;
+}
+
+/**
+ * The same task written twice. Two tasks for two things can share a template, so a pair that each name only
+ * their own thing is not a duplicate. A live run kept two tasks that said the same (PET-1268).
+ */
+function repeats(t: Ticket, subject: string, kept: Kept[]): Kept | undefined {
+  const mine = `${t.name} ${t.body}`;
+  return kept.find((k) => {
+    const theirs = `${k.name} ${k.body}`;
+    const apart = !names(mine, k.subject) && !names(theirs, subject);
+    return !apart && overlap(mine, theirs) >= 0.7;
+  });
+}
+
 /** The checks that need no model. Returns why the ticket is refused, or null. */
-export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: string, otherReads: string[]): string | null {
+export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: string, otherReads: string[], kept: Kept[] = []): string | null {
   if (!t.claims.length) return "names no claim";
   const bad = t.claims.find((n) => verdicts[n - 1]?.passed !== true);
   if (bad !== undefined) return verdicts[bad - 1] ? `claim ${bad} did not pass` : `cites claim ${bad}, which does not exist`;
@@ -119,6 +147,8 @@ export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: strin
   } else {
     if (!names(`${t.name} ${t.body}`, need.subject)) return `does not name "${need.subject}"`;
     if (/^\s*(verify|check|confirm)\b/i.test(t.body)) return "only checks; a change task has to change something";
+    const twin = repeats(t, need.subject, kept);
+    if (twin) return `says the same as the task "${twin.name.slice(0, 80)}"; write only what is left to do for "${need.subject}"`;
   }
   // A number of two or more digits (a host, an address, a port) has to come from the claims or the goal.
   const stated = new Set(known.match(/\d+/g));
@@ -172,6 +202,7 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
   const items: Item[] = [];
   const held: Held[] = [];
   const reads: string[] = [];
+  const kept: Kept[] = [];
   const extraSkills = topics(goal);
   for (const need of needs) {
     const system = [STEP.ticket, ...(need.kind === "check" ? [STEP.check] : []), ...extraSkills].join("\n\n");
@@ -183,7 +214,7 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
       const reply = await ask({ lane: lanes.draft, system, prompt: `Claims:\n${facts}\n\nGoal: ${goal}\n\nRequired result: ${need.result}${again}`, jsonSchema: TICKET_SCHEMA, ...SHORT });
       ticket = readTicket(reply.text);
       if (!ticket) continue;
-      why = refusal(ticket, need, verdicts, known, reads);
+      why = refusal(ticket, need, verdicts, known, reads, kept);
       if (why !== null) continue;
       const cited = ticket.claims.map((n) => `- ${verdicts[n - 1]!.claim.text}`).join("\n");
       const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}\n${ticket.reads}\n${ticket.fails_when}`, lanes.check, reply.model, ask);
@@ -194,6 +225,7 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
     if (why === null) {
       items.push(item);
       if (need.kind === "check") reads.push(ticket!.reads.trim());
+      else kept.push({ name: item.name, body: ticket!.body, subject: need.subject });
     } else held.push({ ...item, why });
     draft.items.push(item);
   }

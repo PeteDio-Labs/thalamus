@@ -126,3 +126,20 @@ test("a topic skill loads only when the goal uses one of its words", () => {
   expect(topics("add a backup job")).toHaveLength(0);
   expect(() => topics("x", ["no front matter"])).toThrow("when:");
 });
+
+describe("the same task twice", () => {
+  const verdicts = [{ claim: { text: "c", chunk: "C1", quote: "q" }, passed: true, why: "" }];
+  const t = (name: string, body: string) => ({ name, body, reads: "", fails_when: "", claims: [1] });
+  const need = (subject: string) => ({ result: `the ${subject} survive`, subject, kind: "change" as const });
+  const kept = [{ name: "Move data to the new disk", body: "Move the logs and backups to the new disk and update the mounts.", subject: "logs" }];
+
+  test("is refused when it says what a kept task says", () => {
+    const why = refusal(t("Move data to the new disk", "Move the logs and backups onto the new disk and update the mounts."), need("backups"), verdicts, "", [], kept);
+    expect(why).toContain('says the same as the task "Move data to the new disk"');
+  });
+
+  test("is kept when each task names only its own thing, though the words match", () => {
+    const one = [{ name: "Move logs", body: "Move the logs to the new disk and update the mount for them.", subject: "logs" }];
+    expect(refusal(t("Move backups", "Move the backups to the new disk and update the mount for them."), need("backups"), verdicts, "", [], one)).toBeNull();
+  });
+});
