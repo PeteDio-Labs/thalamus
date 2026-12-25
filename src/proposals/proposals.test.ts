@@ -115,6 +115,8 @@ describe("a whole document", () => {
     expect(await wholeDoc("http://r/", "t", doc, answer([{ id: `${doc}#0`, text: "a" }, { id: `${doc}#1`, text: "b" }]))).toEqual([s(`recall:${doc}#0`, "a"), s(`recall:${doc}#1`, "b")]);
     expect(urls[0]).toBe("http://r/api/doc?source=repo&ref=r%2Fdocs%2Fn8n.md");
     expect(await wholeDoc("http://r", "t", doc, answer([{ id: `${doc}#0`, text: "x".repeat(DOC_CHARS + 1) }]))).toEqual([]);
-    await expect(wholeDoc("http://r", "t", doc, answer([], 404))).rejects.toThrow("answered 404");
+    expect(await wholeDoc("http://r", "t", doc, answer([], 404))).toEqual([]);
+    expect(await wholeDoc("http://r", "t", doc, answer(Array.from({ length: 9 }, (_, i) => ({ id: `${doc}#${i}`, text: "x" }))))).toEqual([]);
+    await expect(wholeDoc("http://r", "t", doc, answer([], 500))).rejects.toThrow("answered 500");
   });
 });

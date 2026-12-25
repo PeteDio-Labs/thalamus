@@ -89,6 +89,8 @@ export async function recall(base: string, token: string, query: string, k: numb
 
 /** A document is read whole only when it is this short, so one runbook cannot crowd out everything else. */
 export const DOC_CHARS = 6_000;
+/** The rest of the pack stays for the other asks. */
+export const DOC_CHUNKS = 8;
 /** A search that keeps landing on one document is about that document. */
 export const DOC_HITS = 3;
 
@@ -103,16 +105,23 @@ export function mainDoc(lists: Source[][]): string | null {
   return top && top[1].size >= DOC_HITS ? top[0] : null;
 }
 
-/** Recall's `GET /api/doc`: every section of one document, in order. Too long a document is left to search. */
+/**
+ * Recall's `GET /api/doc`: every section of one document, in order. Too long a document is left to search, and
+ * so is one the service cannot give: an older service, or a document removed since the search.
+ */
 export async function wholeDoc(base: string, token: string, doc: string, f: Fetch = fetch): Promise<Source[]> {
   const at = doc.indexOf(":");
   const url = `${base.replace(/\/$/, "")}/api/doc?source=${doc.slice(0, at)}&ref=${encodeURIComponent(doc.slice(at + 1))}`;
   const res = await f(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+  if (res.status === 404) {
+    console.log(JSON.stringify({ event: "proposal_doc_missing", doc }));
+    return [];
+  }
   if (!res.ok) throw new Error(`recall answered ${res.status} for a document`);
   const chunks = ((await res.json()) as { chunks?: Array<{ id?: unknown; text?: unknown }> }).chunks;
   if (!Array.isArray(chunks)) throw new Error("recall answered without a chunk list");
   const all = chunks.flatMap((c) => (typeof c.id === "string" && typeof c.text === "string" ? [{ ref: `recall:${c.id}`, text: c.text }] : []));
-  return all.reduce((n, s) => n + s.text.length, 0) <= DOC_CHARS ? all : [];
+  return all.length <= DOC_CHUNKS && all.reduce((n, s) => n + s.text.length, 0) <= DOC_CHARS ? all : [];
 }
 
 /** One instant query, rendered as lines of `labels = value`. An empty result is an error: it proves nothing. */
