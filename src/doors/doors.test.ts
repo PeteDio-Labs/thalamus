@@ -140,6 +140,13 @@ describe('embeddings', () => {
       expect(calls).toEqual(['h', next]);
     }
   });
+  test('a 401 or 502 from a token door moves this call to the next lane', async () => {
+    const { tracker } = mk();
+    for (const status of [401, 502]) {
+      const doors = loadDoors(env(lanes), (async (url: string) => (url.startsWith('http://h') ? new Response('no', { status }) : new Response(json({ embeddings: [[1]] })))) as unknown as typeof fetch);
+      expect((await handleDoor(post('/v1/embeddings', json({ input: 'x' })), '/v1/embeddings', doors, tracker))!.status).toBe(200);
+    }
+  });
   test('base64 encoding returns float32 bytes', async () => {
     const { tracker } = mk();
     const doors = loadDoors(env(lanes), reply({ embeddings: [[1, 2]] }) as unknown as typeof fetch);

@@ -19,7 +19,8 @@ export function parseLaneAuth(raw: string | undefined): Map<string, string> {
     const origin = part.slice(0, i).trim();
     const token = part.slice(i + 1).trim();
     if (!/^https?:\/\/[^/\s?#@]+$/.test(origin) || !URL.canParse(origin)) throw bad('needs an origin such as http://host:port');
-    if (token.length < MIN_TOKEN || /\s/.test(token)) throw bad(`needs a token of ${MIN_TOKEN} or more characters`);
+    // Printable ASCII only: a header can't carry anything else, and every call would throw.
+    if (token.length < MIN_TOKEN || !/^[\x21-\x7e]+$/.test(token)) throw bad(`needs a token of ${MIN_TOKEN} or more printable ASCII characters`);
     const key = new URL(origin).origin;
     if (out.has(key)) throw bad('repeats an origin');
     out.set(key, token);

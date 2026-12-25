@@ -25,7 +25,7 @@ describe('lane auth', () => {
     expect(bearer(await seen('http://lane:11444/x', { headers: { authorization: 'Bearer mine' } }))).toBe('Bearer mine');
   });
   test('a bad entry stops startup and never echoes the token', () => {
-    for (const raw of [token, `http://lane:11444/path=${token}`, 'http://lane:11444=short', `http://lane:1=${token},http://lane:1=${token}`]) {
+    for (const raw of [token, `http://lane:11444/path=${token}`, 'http://lane:11444=short', `http://lane:11444=${token}é`, `http://lane:1=${token},http://lane:1=${token}`]) {
       expect(() => parseLaneAuth(raw)).toThrow(ConfigError);
       try {
         parseLaneAuth(raw);

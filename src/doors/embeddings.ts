@@ -86,6 +86,13 @@ export class EmbeddingsDoor {
         if (!req.signal.aborted) this.skip(lane);
         return fail(502, 'the embedding lane did not answer', (e as Error).message.slice(0, 160), lane.name);
       }
+      // A token door refused the token, or could not reach Ollama. An embedding changes nothing, so the next
+      // lane can serve this call (PET-965).
+      if ([401, 403, 502, 503].includes(res.status)) {
+        this.skip(lane);
+        last = `lane answered ${res.status}`;
+        continue;
+      }
       if (!res.ok) {
         // 404 is a missing model and 5xx a broken server. Any other status can come from the input.
         if (res.status === 404 || res.status >= 500) this.skip(lane);
@@ -110,6 +117,6 @@ export class EmbeddingsDoor {
       auditDoor(tracker, caller, lane.model ?? this.o.model, lane.name, started, input, { result: 'ok', tokensIn: tokens, responseHash: sha(text), responseChars: text.length });
       return new Response(text, { headers: { 'content-type': 'application/json' } });
     }
-    return fail(502, 'every embedding lane refused the connection', `every lane refused: ${last}`);
+    return fail(502, 'no embedding lane could serve the request', `every lane refused: ${last}`);
   }
 }
