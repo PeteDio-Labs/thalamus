@@ -40,6 +40,7 @@ interface Pending {
   reservedUsd: number;
   at: number;
   prompts: Map<string, number>;
+  /** The results were read and recorded. */
   done: boolean;
 }
 
@@ -66,14 +67,19 @@ export class Batcher {
     return items.reduce((a, i) => a + costUsd(setup, 0, i.maxTokens ?? 1024, 0, Math.ceil(((i.system?.length ?? 0) + i.prompt.length) / 4)), 0) * BATCH_DISCOUNT;
   }
 
-  /** A batch Anthropic has not finished in 26 hours has expired (the limit is 24), so its reservation is released. */
+  /**
+   * A batch Anthropic has not finished in 26 hours has expired (the limit is 24), so its reservation is released.
+   * The batch stays readable: Anthropic keeps results for 29 days, and a late first read still records its cost.
+   */
   private sweep(now: Date): void {
     for (const m of this.pending.values()) {
-      if (!m.done && now.getTime() - m.at > 26 * 3_600_000) {
-        m.done = true;
-        this.o.tracker.release(m.reservedUsd);
-      }
+      if (now.getTime() - m.at > 26 * 3_600_000) this.releaseOnce(m);
     }
+  }
+
+  private releaseOnce(m: Pending): void {
+    this.o.tracker.release(m.reservedUsd);
+    m.reservedUsd = 0;
   }
 
   async submit(caller: string, provider: Provider, items: BatchItem[]): Promise<BatchOutcome> {
@@ -86,10 +92,10 @@ export class Batcher {
     if (!key) return { ok: false, status: 503, error: 'anthropic key is not loaded from Vault' };
     const reserve = this.worst(setup, items);
     const now = this.o.now?.() ?? new Date();
+    this.sweep(now);
     if (this.o.tracker.monthSpend(HOSTED, now) + reserve > this.o.capUsd) return { ok: false, status: 429, error: `batch could cost up to $${reserve.toFixed(2)} and would pass the $${this.o.capUsd} monthly cap` };
     const effort = this.o.effort ?? 'low';
     // Reserve before the request leaves, so parallel submits see each other. Every failure below releases it.
-    this.sweep(now);
     this.o.tracker.reserve(reserve);
     let res: Response;
     try {
@@ -153,7 +159,8 @@ export class Batcher {
     }
     const counts = s.request_counts ?? {};
     if (s.processing_status !== 'ended' || !s.results_url) return { ok: true, batchId, processing: s.processing_status, counts };
-    if (meta.done) return { ok: false, status: 409, error: 'this batch was already read and recorded' };
+    // The map is read again: after a restart, two reads at once each build their own entry.
+    if (meta.done || this.pending.get(batchId)?.done) return { ok: false, status: 409, error: 'this batch was already read and recorded' };
     // Parse every line first, then record. A read that fails above records nothing, so a retry cannot count twice.
     type Line = { custom_id?: string; result?: { type?: string; message?: { content?: Array<{ type: string; text?: string }>; usage?: Record<string, number> }; error?: { message?: string } } };
     const lines: Line[] = [];
@@ -168,7 +175,7 @@ export class Batcher {
     }
     meta.done = true;
     this.pending.set(batchId, meta);
-    this.o.tracker.release(meta.reservedUsd);
+    this.releaseOnce(meta);
     const now = (this.o.now?.() ?? new Date()).toISOString();
     const results: BatchResultItem[] = [];
     for (const r of lines) {
