@@ -130,7 +130,11 @@ export function covers(t: Ticket, subject: string, kept: Kept[]): Kept | undefin
     const theirs = `${k.item.name} ${k.item.body}`;
     if (!namesAll(theirs, subject) || !namesAll(mine, k.subject)) return false;
     const y = new Set(words(theirs));
-    return [...x].filter((w) => y.has(w)).length >= 0.65 * Math.min(x.size, y.size);
+    // A title whose every word is in the kept title asks for part of it, so fewer shared words are enough.
+    const title = words(t.name);
+    const theirTitle = new Set(words(k.item.name));
+    const within = title.length >= 3 && title.every((w) => theirTitle.has(w));
+    return [...x].filter((w) => y.has(w)).length >= (within ? 0.5 : 0.65) * Math.min(x.size, y.size);
   });
 }
 
