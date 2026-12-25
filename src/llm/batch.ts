@@ -92,10 +92,10 @@ export class Batcher {
     if (!key) return { ok: false, status: 503, error: 'anthropic key is not loaded from Vault' };
     const reserve = this.worst(setup, items);
     const now = this.o.now?.() ?? new Date();
+    this.sweep(now);
     if (this.o.tracker.monthSpend(HOSTED, now) + reserve > this.o.capUsd) return { ok: false, status: 429, error: `batch could cost up to $${reserve.toFixed(2)} and would pass the $${this.o.capUsd} monthly cap` };
     const effort = this.o.effort ?? 'low';
     // Reserve before the request leaves, so parallel submits see each other. Every failure below releases it.
-    this.sweep(now);
     this.o.tracker.reserve(reserve);
     let res: Response;
     try {

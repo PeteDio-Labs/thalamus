@@ -101,4 +101,16 @@ describe('Batcher late and repeated reads', () => {
     expect(rs.filter((r) => r.ok).length).toBe(1);
     expect(tracker.monthSpend(['haiku'], now)).toBeCloseTo(cost, 8);
   });
+
+  test('a submit frees an expired reservation before it checks the cap', async () => {
+    let clock = now;
+    const tracker = new Tracker({ line: () => {} });
+    const fetchImpl = (async (u: string) => anthropic(u)) as unknown as typeof fetch;
+    // The worst case of one batch is about $0.0026, so the cap fits one reservation and not two.
+    const b = new Batcher({ getKey: () => 'sk-test-key-000000000000', setups: { haiku: setup }, tracker, capUsd: 0.004, fetchImpl, now: () => clock });
+    expect((await b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }])).ok).toBe(true);
+    expect(await b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }])).toMatchObject({ ok: false, status: 429 });
+    clock = new Date(now.getTime() + 27 * 3_600_000);
+    expect((await b.submit('judge', 'haiku', [{ id: 'a', prompt: 'p' }])).ok).toBe(true);
+  });
 });
