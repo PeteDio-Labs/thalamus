@@ -6,6 +6,7 @@ import type { Gateway, LinkStatus, OllamaPool, Tracker } from "./llm";
 import type { CallRecord } from "./llm";
 import { HOSTED } from "./llm";
 import type { Cortex } from "./cortex/cortex";
+import type { SharedUse } from "./sharedUse";
 
 const BUCKETS = [0.5, 1, 2, 5, 10, 20, 40, 60, 120];
 
@@ -27,6 +28,8 @@ export interface MetricsSources {
   /** The Cortex GPU pool. When set, it replaces `pool` for lane state and adds mode and lease gauges. */
   cortex?: Cortex;
   links?: () => LinkStatus | null;
+  /** Requests that signed in with the shared LLM_ASK_TOKEN. */
+  sharedUse?: SharedUse;
   /** Ollama's URL when no pool runs, so the one lane still reports up or down. */
   ollamaUrl?: string;
   fetchImpl?: typeof fetch;
@@ -129,6 +132,10 @@ export class Metrics {
     for (const [k, v] of this.tokens) {
       const [caller, provider, lane, direction] = JSON.parse(k) as string[];
       out.push(`thalamus_tokens_total${labels({ caller: caller!, provider: provider!, lane: lane!, direction: direction! })} ${v}`);
+    }
+    if (this.s.sharedUse) {
+      head("thalamus_shared_token_requests_total", "counter", "Requests that signed in with the shared LLM_ASK_TOKEN, by route and claimed caller, since process start.");
+      for (const u of this.s.sharedUse.entries()) out.push(`thalamus_shared_token_requests_total${labels({ route: u.route, caller: u.caller })} ${u.count}`);
     }
     head("thalamus_cost_usd_total", "counter", "Hosted spend in USD by caller and provider, since process start.");
     for (const [k, v] of this.cost) {
