@@ -75,7 +75,7 @@ Run `bun run build:shim`, then start `dist/comfyui-shim`. `GET /health` reports 
 
 ### Change proposals (`src/proposals/`, `CHG-0031`)
 
-`bun run propose` plans a change proposal as a state machine (`src/proposals/machine.ts`). Code walks the steps: list what the goal asks, search for each, draft facts, check them on the other GPU, write one ticket per ask, gate it, and rewrite a refused one once. `passed` is true only when every ask has a kept ticket, and `needs` names the ones that do not. It files nothing.
+`bun run propose` plans a change proposal as a state machine (`src/proposals/machine.ts`). Code walks the steps: list what the goal asks, search for each, draft facts, check them on the other GPU, write one ticket per ask, gate it, and rewrite a refused one once. When a kept change task already does another ask, that ask is met and no second task is written. `passed` is true only when every ask has a kept ticket, and `needs` names the ones that do not. It files nothing.
 
 Each step loads its prompt from a skill file in `src/proposals/skills/`. To teach the planner a topic, add a file under `skills/topics/` with a `when:` line of words, and list it in `skills/index.ts`. To file the passed tickets in Backlog, run `bun run --silent file-proposal -- proposal.json --desk <petedio-pm clone on main>`. It queues an epic and up to 6 tickets. Run it again after the drain, and it opens one CHG that holds them. It exits 3 while there is something left to do, and never calls Plane. Without `--desk` it prints the intents.
 

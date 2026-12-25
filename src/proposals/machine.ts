@@ -106,6 +106,33 @@ const names = (text: string, subject: string) => {
   const have = new Set(words(text));
   return words(subject).some((w) => have.has(w));
 };
+const namesAll = (text: string, subject: string) => {
+  const have = new Set(words(text));
+  return words(subject).every((w) => have.has(w));
+};
+
+/** A kept change task. */
+export interface Kept {
+  item: Item;
+  subject: string;
+}
+
+/**
+ * The kept change task that already does this one. A live run kept "start n8n and apply its egress rules at
+ * boot" twice, once for each of the two things it covers (PET-1268). It is the same task only when each of the
+ * two texts names both things, every word of each, and they share most of the shorter text's words. One shared
+ * word ("rules") or one passing mention is not enough, because a wrong match drops real work.
+ */
+export function covers(t: Ticket, subject: string, kept: Kept[]): Kept | undefined {
+  const mine = `${t.name} ${t.body}`;
+  const x = new Set(words(mine));
+  return kept.find((k) => {
+    const theirs = `${k.item.name} ${k.item.body}`;
+    if (!namesAll(theirs, subject) || !namesAll(mine, k.subject)) return false;
+    const y = new Set(words(theirs));
+    return [...x].filter((w) => y.has(w)).length >= 0.65 * Math.min(x.size, y.size);
+  });
+}
 
 /** The checks that need no model. Returns why the ticket is refused, or null. */
 export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: string, otherReads: string[]): string | null {
@@ -127,7 +154,8 @@ export function refusal(t: Ticket, need: Need, verdicts: Verdict[], known: strin
 }
 
 export interface Plan extends Result {
-  needs: Array<Need & { met: boolean }>;
+  /** `coveredBy` names the kept task that meets this ask, when it got no task of its own. */
+  needs: Array<Need & { met: boolean; coveredBy?: string }>;
   sources: Chunk[];
 }
 
@@ -172,33 +200,45 @@ export async function plan(goal: string, lanes: { draft: string; check: string }
   const items: Item[] = [];
   const held: Held[] = [];
   const reads: string[] = [];
+  const kept: Kept[] = [];
+  const coveredBy = new Map<Need, string>();
   const extraSkills = topics(goal);
   for (const need of needs) {
     const system = [STEP.ticket, ...(need.kind === "check" ? [STEP.check] : []), ...extraSkills].join("\n\n");
     const known = `${goal}\n${need.result}\n${facts}`;
     let ticket: Ticket | null = null;
+    let twin: Kept | undefined;
     let why: string | null = facts ? "the writer gave no readable ticket" : "no claim passed the fact check";
     for (let attempt = 0; facts && why !== null && attempt <= MAX_REWRITES; attempt++) {
       const again = attempt ? `\n\nA first try was refused: ${why}` : "";
       const reply = await ask({ lane: lanes.draft, system, prompt: `Claims:\n${facts}\n\nGoal: ${goal}\n\nRequired result: ${need.result}${again}`, jsonSchema: TICKET_SCHEMA, ...SHORT });
       ticket = readTicket(reply.text);
       if (!ticket) continue;
+      twin = need.kind === "change" ? covers(ticket, need.subject, kept) : undefined;
+      if (twin) break;
       why = refusal(ticket, need, verdicts, known, reads);
       if (why !== null) continue;
       const cited = ticket.claims.map((n) => `- ${verdicts[n - 1]!.claim.text}`).join("\n");
       const r = await ruling(STEP.review, `Claims:\n${cited}\n\nTask: ${ticket.name}\n${ticket.body}\n${ticket.reads}\n${ticket.fails_when}`, lanes.check, reply.model, ask);
       why = r.passed ? null : r.why || "the judge rejected the ticket text";
     }
+    // The need is met by the task already kept, so nothing is written twice.
+    if (twin) {
+      coveredBy.set(need, twin.item.name);
+      draft.items.push(twin.item);
+      continue;
+    }
     const how = ticket?.reads ? `\nReads: ${ticket.reads}. Fails when: ${ticket.fails_when}.` : "";
     const item = { name: ticket?.name ?? need.result, body: `${ticket?.body ?? ""}${how}`, claims: ticket?.claims ?? [] };
     if (why === null) {
       items.push(item);
       if (need.kind === "check") reads.push(ticket!.reads.trim());
+      else kept.push({ item, subject: need.subject });
     } else held.push({ ...item, why });
     draft.items.push(item);
   }
   // A judge that was refused for time reads as a failed claim or ticket, so say what happened.
   if (late()) throw new Error("the run passed its time limit");
-  const met = needs.map((n, i) => ({ ...n, met: items.includes(draft.items[i]!) }));
+  const met = needs.map((n, i) => ({ ...n, met: items.includes(draft.items[i]!), ...(coveredBy.has(n) ? { coveredBy: coveredBy.get(n) } : {}) }));
   return { draft, verdicts, items, held, passed: met.every((n) => n.met), needs: met, sources: chunks };
 }
