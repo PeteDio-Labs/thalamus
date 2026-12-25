@@ -4,6 +4,7 @@ import { createJwksFetcher, createVerifier } from "./auth";
 import { ConfigError, loadConfig } from "./config";
 import { IDLE_TIMEOUT_SECONDS, withIdleLift } from "./serve-options";
 import { getLlm } from "./llm/runtime";
+import { laneFetch, parseLaneAuth } from "./llm/laneAuth";
 import { Metrics, createMetricsApp } from "./metrics";
 import { DoorConfigError, loadDoors } from "./doors";
 import { createProposalRoute, loadProposals } from "./proposals/route";
@@ -16,6 +17,12 @@ try {
     aud: config.accessAud,
     fetchJwks: createJwksFetcher(config.teamDomain),
   });
+  // Installed on the global fetch before any lane exists, so no call site can be missed (PET-965).
+  const laneAuth = parseLaneAuth(process.env.LLM_LANE_AUTH);
+  if (laneAuth.size) {
+    globalThis.fetch = laneFetch(laneAuth, globalThis.fetch);
+    console.log(`lane auth: a bearer for ${[...laneAuth.keys()].join(", ")}`);
+  }
   const { gateway, tracker, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start } = await getLlm();
   // Read this month's hosted spend back from Loki before serving, so a restart does not reset the cap.
   // Every retry reads up to the same moment, so a call this process records is never added twice.
