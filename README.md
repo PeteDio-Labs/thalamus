@@ -169,7 +169,7 @@ Set `LLM_METRICS_PORT` to serve Prometheus metrics on a second listener (`LLM_ME
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `thalamus_shared_token_requests_total` | counter | route, caller. Requests that signed in with `LLM_ASK_TOKEN`. When a week shows none, you can unset it. The log prints `shared token used:` once for each new pair. |
+| `thalamus_shared_token_requests_total` | counter | route, caller. Requests that signed in with `LLM_ASK_TOKEN`. Before you unset it, check for any sample with `max_over_time(thalamus_shared_token_requests_total[7d])`, and check that the scrapes were up. `increase()` misses a series that appears once, and a restart clears the counter. The log prints `shared token used:` once for each new pair. |
 | `thalamus_calls_total` | counter | caller, provider, lane, result |
 | `thalamus_tokens_total` | counter | caller, provider, lane, direction |
 | `thalamus_cost_usd_total` | counter | caller, provider |

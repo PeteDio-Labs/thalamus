@@ -46,6 +46,18 @@ describe("shared token use", () => {
     expect((await req("/v1/ask", SHARED, { caller: "reflex", provider: "ollama", prompt: "x" })).status).toBe(403);
     expect(sharedUse.entries()).toEqual([]);
   });
+  test("a batch read counts the query's caller, but not a name that has its own token", async () => {
+    const tracker = new Tracker({ line: () => {} });
+    const gateway = new Gateway({ tracker, hostedMonthlyCapUsd: 100, providers: {} });
+    const sharedUse = new SharedUse(() => {});
+    const batcher = { fetch: async () => ({ ok: false, status: 404, error: "no" }) } as never;
+    const app = createApp({ verifier, llm: { gateway, tracker, askToken: SHARED, capUsd: 100, callers: parseCallerTokens(`reflex=${T1}`), sharedUse, batcher } });
+    for (const q of ["recall", "reflex"]) await app(new Request(`http://x/v1/batch/b1?caller=${q}`, { headers: { authorization: `Bearer ${SHARED}` } }));
+    expect(sharedUse.entries()).toEqual([
+      { route: "/v1/batch", caller: "recall", count: 1 },
+      { route: "/v1/batch", caller: "-", count: 1 },
+    ]);
+  });
   test("caller names past the bound share one series", () => {
     const u = new SharedUse(() => {});
     for (let i = 0; i < 60; i++) u.note("/v1/ask", `c${i}`);

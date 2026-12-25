@@ -216,7 +216,9 @@ export async function handleBatch(req: Request, llm: Llm, pathname: string): Pro
     const caller = id0.kind === "caller" ? (asked ?? id0.caller) : asked;
     const provider = q.get("provider");
     const hint = caller && CALLER.test(caller) && (provider === "haiku" || provider === "sonnet" || provider === "opus") ? { caller, provider: provider as "haiku" | "sonnet" | "opus" } : undefined;
-    noteShared(llm, id0, "/v1/batch", hint?.caller);
+    // The query names the caller unchecked, so a name that has its own token is not counted as its holder.
+    const owned = llm.callers?.entries.some((e) => e.caller === asked) || (asked !== null && llm.callers?.aliases?.has(asked));
+    noteShared(llm, id0, "/v1/batch", asked && CALLER.test(asked) && !owned ? asked : "-");
     const r = await llm.batcher.fetch(id, hint);
     return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 200 : r.status });
   }
