@@ -530,16 +530,19 @@ describe("render holds", () => {
     const { cx, unloaded } = rig();
     await cx.readHolds();
     expect(cx.status().renderHolds).toEqual(["laptop", "small"]);
-    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor"]);
-    expect(cx.plan("long").map((c) => c.lane.id)).toEqual(["floor"]);
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor", "laptop", "small"]);
+    expect(cx.plan("long").map((c) => c.lane.id)).toEqual(["floor", "laptop", "small"]);
     expect(cx.plan("coder").map((c) => c.lane.id)).toEqual(["laptop"]);
+    expect(cx.slots()).toBe(1);
+    expect(cx.boostRendering()).toBe(true);
     expect(unloaded.sort()).toEqual(["laptop:qwen3-gpu:14b", "small:qwen3:4b"]);
   });
 
-  test("when no lane outside the hold is up, the held lanes serve", async () => {
-    const { cx } = rig();
-    await cx.readHolds();
+  test("when the free lane is down, the held lanes serve and keep their models", async () => {
+    const { cx, unloaded } = rig();
     cx.health.set("floor", { up: false, at: 1 });
+    await cx.readHolds();
+    expect(unloaded).toEqual([]);
     expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["laptop", "small", "floor"]);
   });
 

@@ -15,7 +15,8 @@ export class PriorityQueue {
   private waiting: Job<unknown>[] = [];
   private active = 0;
   private seq = 0;
-  constructor(private concurrency: number, private maxWaiting = 50) {}
+  /** A function is read at each dispatch, for a cap that changes while calls wait. */
+  constructor(private concurrency: number | (() => number), private maxWaiting = 50) {}
 
   get depth(): number {
     return this.waiting.length;
@@ -31,7 +32,7 @@ export class PriorityQueue {
   }
 
   private pump(): void {
-    while (this.active < this.concurrency && this.waiting.length) {
+    while (this.active < (typeof this.concurrency === 'function' ? this.concurrency() : this.concurrency) && this.waiting.length) {
       const job = this.waiting.shift()!;
       this.active++;
       job.run().then(job.resolve, job.reject).finally(() => {

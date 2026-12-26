@@ -147,7 +147,9 @@ A render job takes GPUs from the pool while it runs. It needs no token: Cortex a
 - A held lane takes no `short` or `long` request, and Cortex unloads its chat models. The embedder stays.
 - A coder request still goes to its lane.
 - A request pinned to a held lane fails with `is rendering`.
-- If no lane outside the hold is up, the held lanes serve anyway.
+- A held lane is a failover: it serves only when no lane outside the hold is up, and it keeps its models then.
+- While a hold is on, the gateway runs one call per free card. The rest wait in the queue, before their deadline starts.
+- The image route answers 503 while a boost lane is held.
 - A hold ends 60 s after the last good read, so a renderer that stops gives the cards back.
 
 ### The Kafka call feed

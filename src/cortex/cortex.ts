@@ -222,7 +222,9 @@ export class Cortex {
     } catch {
       return; // No renderer is listening, which is the normal state.
     }
-    await Promise.all(this.lanes.filter((l) => this.holds.has(l.id)).map((l) => this.unloadChat(l)));
+    // With no free card up, the held lanes are serving Qwen: unloading them would force a cold load every 15 s.
+    const free = this.lanes.some((l) => l.models.short && !this.holds.has(l.id) && this.health.get(l.id)?.up !== false);
+    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id)).map((l) => this.unloadChat(l)));
   }
 
   private async unloadChat(lane: LaneConfig): Promise<void> {
@@ -239,6 +241,17 @@ export class Cortex {
     } catch {
       // The lane is off or slow: the next read tries again.
     }
+  }
+
+  /** Calls the gateway runs at once. While lanes are held, the rest wait in the priority queue, before their deadline starts. */
+  slots(): number {
+    const held = this.held();
+    return Math.max(1, cortexSlots(this.lanes.filter((l) => !held.has(l.id))));
+  }
+
+  /** True while a render holds a boost card, which the image server shares. */
+  boostRendering(): boolean {
+    return this.lanes.some((l) => l.role === 'boost' && this.rendering(l.id));
   }
 
   get coderInflight(): number {
@@ -261,14 +274,10 @@ export class Cortex {
     const pick = (l: LaneConfig): string | undefined => (need === 'coder' ? l.models.coder : need === 'long' ? (l.models.long ?? l.models.short) : l.models.short);
     let pool = this.lanes.filter((l) => pick(l));
     if (need !== 'coder' && (coding || this.imaging > 0)) pool = pool.filter((l) => l.role !== 'boost');
-    // A coder request is not held back. For the rest, a held lane serves only when nothing outside the hold is up.
-    const held = this.held();
-    if (need !== 'coder' && held.size) {
-      const free = pool.filter((l) => !held.has(l.id));
-      if (free.some((l) => this.health.get(l.id)?.up !== false)) pool = free;
-    }
+    // A coder request is not held back. For the rest, a held lane comes after every free lane that is up, so it serves only as a failover.
+    const held = need === 'coder' ? new Set<string>() : this.held();
     const tier = { boost: 0, floor: 1, last: 2 };
-    const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 3 : 0) + tier[l.role];
+    const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 8 : 0) + (held.has(l.id) ? 4 : 0) + tier[l.role];
     return pool
       .map((l, i) => ({ l, i }))
       .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)

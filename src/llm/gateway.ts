@@ -13,7 +13,7 @@ import { HOSTED, UsageError, type CallResult, type LlmRequest, type Provider, ty
 export interface ProviderSetup {
   model: string;
   call: ProviderCall;
-  concurrency: number;
+  concurrency: number | (() => number);
   /** USD per million tokens. Ollama is 0. */
   usdPerMTokIn: number;
   usdPerMTokOut: number;
