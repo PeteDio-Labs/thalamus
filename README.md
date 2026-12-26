@@ -135,6 +135,21 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 | `LLM_CODER_TOKENS` | none | `name=token,name2=token2`. A token is at least 24 characters. With none set, the coder route refuses every request. It needs `LLM_CORTEX_LANES`. |
 | `LLM_CODING_IDLE_MS` | `600000` | How long the lease stays open after the last coder request. |
 
+#### Render holds (PET-1383)
+
+A render job takes GPUs from the pool while it runs. It needs no token: Cortex asks the renderer, and the renderer never calls Cortex.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LLM_RENDER_STATUS_URL` | unset (off) | Cortex reads it every 15 s. It answers `{"holds": ["laptop"]}` while a job runs. |
+| `LLM_RENDER_LANES` | unset | The only lanes a job may hold, such as `laptop,1660s,3050`. It must leave one floor lane out, which is the card that stays on Qwen. Startup refuses a list that does not. |
+
+- A held lane takes no `short` or `long` request, and Cortex unloads its chat models. The embedder stays.
+- A coder request still goes to its lane.
+- A request pinned to a held lane fails with `is rendering`.
+- If no lane outside the hold is up, the held lanes serve anyway.
+- A hold ends 60 s after the last good read, so a renderer that stops gives the cards back.
+
 ### The Kafka call feed
 
 To log in to a broker that asks for it, set `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD` (SCRAM-SHA-512). With only one of them set, the feed is off and a line says so.
