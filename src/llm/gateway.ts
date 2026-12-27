@@ -57,6 +57,11 @@ export class Gateway {
     for (const [p, s] of Object.entries(o.providers) as Array<[Provider, ProviderSetup]>) this.queues.set(p, new PriorityQueue(s.concurrency));
   }
 
+  /** A provider's cap rose: start the calls that wait for it. */
+  kick(provider: Provider): void {
+    this.queues.get(provider)?.kick();
+  }
+
   depth(): Record<string, number> {
     return Object.fromEntries([...this.queues].map(([p, q]) => [p, q.depth]));
   }

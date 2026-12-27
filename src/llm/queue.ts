@@ -31,6 +31,11 @@ export class PriorityQueue {
     });
   }
 
+  /** Start waiting calls after the cap rose. Without this, they wait for the next add or finish. */
+  kick(): void {
+    this.pump();
+  }
+
   private pump(): void {
     while (this.active < (typeof this.concurrency === 'function' ? this.concurrency() : this.concurrency) && this.waiting.length) {
       const job = this.waiting.shift()!;

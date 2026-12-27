@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
 import { createApp } from "../app";
+import { PriorityQueue } from "../llm/queue";
 import { Cortex, needFor, neverSent, parseLanes, parseRender, type LaneConfig } from "./cortex";
 import { cortexProvider } from "./provider";
 import { parseCoderTokens } from "./openai";
@@ -559,6 +560,47 @@ describe("render holds", () => {
     expect(r.cx.rendering("small")).toBe(true);
     r.advance(60_001);
     expect(r.cx.rendering("small")).toBe(false);
+  });
+
+  test("in coding mode a free boost lane is not a free card, so the held floor keeps its model", async () => {
+    const { cx, unloaded } = rig(["small"]);
+    cx.health.set("floor", { up: false, at: 1 });
+    cx.begin();
+    await cx.readHolds();
+    expect(unloaded).toEqual([]);
+  });
+
+  test("a forced normal mode does not unload a coder that is serving", async () => {
+    const t = 1;
+    const unloaded: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json({ holds: ["laptop"] });
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "coder:14b" }] });
+      unloaded.push(String(init?.body));
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => t, fetchImpl, render });
+    cx.begin();
+    cx.setOverride("normal");
+    await cx.readHolds();
+    expect(unloaded).toEqual([]);
+  });
+
+  test("a waiting call starts when the cap rises, with no other call finishing", async () => {
+    let cap = 1;
+    const q = new PriorityQueue(() => cap);
+    let ran = false;
+    let finish = () => {};
+    const first = q.add(0, () => new Promise<void>((r) => (finish = r)));
+    const second = q.add(0, async () => void (ran = true));
+    expect(ran).toBe(false);
+    cap = 2;
+    q.kick();
+    await second;
+    expect(ran).toBe(true);
+    finish();
+    await first;
   });
 
   test("startup refuses a setting that leaves Qwen no card, names no lane, or is half set", () => {

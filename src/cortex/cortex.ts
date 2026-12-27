@@ -125,6 +125,8 @@ export class Cortex {
   private imaging = 0;
   private holds = new Set<string>();
   private holdsUntil = 0;
+  /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
+  onSlots?: () => void;
   private override: { mode: Mode; until: number } | null = null;
   private lastMode: Mode = 'normal';
   private now: () => number;
@@ -223,19 +225,22 @@ export class Cortex {
       return; // No renderer is listening, which is the normal state.
     }
     // With no free card up, the held lanes are serving Qwen: unloading them would force a cold load every 15 s.
-    const free = this.lanes.some((l) => l.models.short && !this.holds.has(l.id) && this.health.get(l.id)?.up !== false);
+    // "Free" means a lane this mode would use for chat, so a boost lane does not count during a coding lease.
+    const free = this.plan('short').some((c) => !this.holds.has(c.lane.id) && this.health.get(c.lane.id)?.up !== false);
     if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id)).map((l) => this.unloadChat(l)));
   }
 
   private async unloadChat(lane: LaneConfig): Promise<void> {
-    // A coder request wins over a render, so leave the coder alone while one runs or its lease is open.
-    const chat = new Set([lane.models.short, lane.models.long, this.mode() === 'coding' ? undefined : lane.models.coder]);
     try {
       const ps = await this.f(`${lane.url}/api/ps`, { signal: AbortSignal.timeout(5000) });
       if (!ps.ok) return;
       const { models = [] } = (await ps.json()) as { models?: Array<{ name?: unknown }> };
       for (const m of models) {
-        if (typeof m.name !== 'string' || !chat.has(m.name)) continue;
+        // Read after the await: a coder request wins over a render, so the coder stays while one runs (a forced
+        // `normal` does not end it) or its lease is open.
+        const coding = this.inflight > 0 || this.mode() === 'coding';
+        const chat = [lane.models.short, lane.models.long, coding ? undefined : lane.models.coder];
+        if (typeof m.name !== 'string' || !chat.includes(m.name)) continue;
         await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
       }
     } catch {
@@ -317,8 +322,9 @@ export class Cortex {
 
   start(): () => void {
     const every = this.o.probeMs ?? 15_000;
-    void this.probe().then(() => this.readHolds());
-    const t = setInterval(() => void this.probe().then(() => this.tick()).then(() => this.readHolds()), every);
+    const holds = () => this.readHolds().then(() => this.onSlots?.());
+    void this.probe().then(holds);
+    const t = setInterval(() => void this.probe().then(() => this.tick()).then(holds), every);
     return () => clearInterval(t);
   }
 
