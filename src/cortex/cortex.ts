@@ -127,7 +127,7 @@ export class Cortex {
   private inflight = 0;
   private imaging = 0;
   private holds = new Set<string>();
-  /** The held lanes that a test asked for, not a render. Cortex never unloads them. */
+  /** The held lanes that a test asked for, not a render. Cortex unloads each once, as it goes away. */
   private away = new Set<string>();
   private holdsUntil = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
@@ -219,6 +219,7 @@ export class Cortex {
   async readHolds(): Promise<void> {
     const render = this.o.render;
     if (!render) return;
+    const wasAway = this.away;
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
@@ -233,8 +234,8 @@ export class Cortex {
     // With no free card up, the held lanes are serving Qwen: unloading them would force a cold load every 15 s.
     // "Free" means a lane this mode would use for chat, so a boost lane does not count during a coding lease.
     const free = this.plan('short').some((c) => !this.holds.has(c.lane.id) && this.health.get(c.lane.id)?.up !== false);
-    // A test on an away lane loads these models itself, so dropping them would break the test.
-    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id) && !this.away.has(l.id)).map((l) => this.unloadChat(l)));
+    // A test loads its own models on an away lane, so the lane is emptied once, before the test starts, and then left alone.
+    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id) && !(this.away.has(l.id) && wasAway.has(l.id))).map((l) => this.unloadChat(l)));
   }
 
   private async unloadChat(lane: LaneConfig): Promise<void> {
@@ -317,7 +318,7 @@ export class Cortex {
     if (this.lastMode === 'coding' && m === 'normal' && this.inflight === 0) {
       const results = await Promise.all(
         this.lanes
-          .filter((l) => l.models.coder)
+          .filter((l) => l.models.coder && !(this.held().has(l.id) && this.away.has(l.id)))
           .map((l) => this.f(`${l.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: l.models.coder, keep_alive: 0 }), signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false)),
       );
       // A failed unload is retried on the next tick, so a lane that was down does not keep the coder loaded.

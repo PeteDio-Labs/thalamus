@@ -144,7 +144,7 @@ A render job takes GPUs from the pool while it runs. It needs no token: Cortex a
 | `LLM_RENDER_STATUS_URL` | unset (off) | Cortex reads it every 15 s. It answers `{"holds": ["laptop"]}` while a job runs. |
 | `LLM_RENDER_LANES` | unset | The only lanes a job may hold, such as `laptop,1660s,3050`. It must leave one floor lane out, which is the card that stays on Qwen. Startup refuses a list that does not. |
 
-- The same answer can carry `"away": ["laptop"]` while a test runs on a card (`PET-1382`). An away lane follows the rules below, except that Cortex never unloads its models, because the test uses them. `GET /v1/cortex` lists it under `away`. The workspace script `scripts/gpu-bench/away.ts` sets it.
+- The same answer can carry `"away": ["laptop"]` while a test runs on a card (`PET-1382`). An away lane follows the rules below, except that Cortex unloads its chat models only once, as the lane goes away, and then leaves the test's models alone. `GET /v1/cortex` lists it under `away`. The workspace script `scripts/gpu-bench/away.ts` sets it.
 - A held lane takes no `short` or `long` request, and Cortex unloads its chat models. The embedder stays.
 - A coder request still goes to its lane.
 - A request pinned to a held lane fails with `is rendering`.

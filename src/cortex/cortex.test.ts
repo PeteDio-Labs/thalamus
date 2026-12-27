@@ -547,7 +547,7 @@ describe("render holds", () => {
     expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["laptop", "small", "floor"]);
   });
 
-  test("an away lane leaves the chat lanes like a held one, but keeps its models", async () => {
+  test("an away lane is emptied once, then left alone, even when coding ends", async () => {
     const unloaded: string[] = [];
     let answer: unknown = { holds: [], away: ["laptop", "floor"] };
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -561,10 +561,17 @@ describe("render holds", () => {
     await cx.readHolds();
     expect(cx.status().away).toEqual(["laptop"]);
     expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor", "small", "laptop"]);
-    expect(unloaded).toEqual([]);
+    expect(unloaded).toEqual(["laptop:qwen3-gpu:14b"]);
+    unloaded.length = 0;
     answer = { holds: ["small"], away: ["laptop"] };
     await cx.readHolds();
     expect(unloaded).toEqual(["small:qwen3:4b"]);
+    unloaded.length = 0;
+    cx.setOverride("coding");
+    await cx.tick();
+    cx.setOverride("auto");
+    await cx.tick();
+    expect(unloaded.filter((u) => u.startsWith("laptop:"))).toEqual([]);
     answer = { holds: [] };
     await cx.readHolds();
     expect(cx.status().away).toEqual([]);
