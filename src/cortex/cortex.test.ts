@@ -578,6 +578,29 @@ describe("render holds", () => {
     expect(cx.plan("short")[0]!.lane.id).toBe("laptop");
   });
 
+  test("an away lane that could not be emptied is tried again until it is", async () => {
+    let status = 500;
+    let posts = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json({ holds: [], away: ["laptop"] });
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }] });
+      posts++;
+      return new Response("{}", { status });
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => 1, fetchImpl, render });
+    cx.health.set("floor", { up: false, at: 1 });
+    cx.health.set("small", { up: false, at: 1 });
+    await cx.readHolds();
+    expect(posts).toBe(0); // no free card: skipped, not done
+    cx.health.set("floor", { up: true, at: 2 });
+    await cx.readHolds();
+    status = 200;
+    await cx.readHolds();
+    await cx.readHolds();
+    expect(posts).toBe(2); // one refused, one that worked, then left alone
+  });
+
   test("an empty answer releases at once, and a renderer that vanishes releases after 60 s", async () => {
     const r = rig();
     await r.cx.readHolds();

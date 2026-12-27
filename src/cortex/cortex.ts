@@ -129,6 +129,8 @@ export class Cortex {
   private holds = new Set<string>();
   /** The held lanes that a test asked for, not a render. Cortex unloads each once, as it goes away. */
   private away = new Set<string>();
+  /** The away lanes already emptied. A skipped or failed unload stays out, so the next read tries again. */
+  private emptied = new Set<string>();
   private holdsUntil = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
@@ -219,7 +221,6 @@ export class Cortex {
   async readHolds(): Promise<void> {
     const render = this.o.render;
     if (!render) return;
-    const wasAway = this.away;
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
@@ -235,24 +236,36 @@ export class Cortex {
     // "Free" means a lane this mode would use for chat, so a boost lane does not count during a coding lease.
     const free = this.plan('short').some((c) => !this.holds.has(c.lane.id) && this.health.get(c.lane.id)?.up !== false);
     // A test loads its own models on an away lane, so the lane is emptied once, before the test starts, and then left alone.
-    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id) && !(this.away.has(l.id) && wasAway.has(l.id))).map((l) => this.unloadChat(l)));
+    this.emptied = new Set([...this.emptied].filter((id) => this.away.has(id)));
+    if (!free) return;
+    await Promise.all(
+      this.lanes
+        .filter((l) => this.holds.has(l.id) && !this.emptied.has(l.id))
+        .map(async (l) => {
+          if ((await this.unloadChat(l)) && this.away.has(l.id)) this.emptied.add(l.id);
+        }),
+    );
   }
 
-  private async unloadChat(lane: LaneConfig): Promise<void> {
+  /** True once the lane has been asked to drop every chat model it reported. */
+  private async unloadChat(lane: LaneConfig): Promise<boolean> {
     try {
       const ps = await this.f(`${lane.url}/api/ps`, { signal: AbortSignal.timeout(5000) });
-      if (!ps.ok) return;
+      if (!ps.ok) return false;
       const { models = [] } = (await ps.json()) as { models?: Array<{ name?: unknown }> };
+      let done = true;
       for (const m of models) {
         // Read after the await: a coder request wins over a render, so the coder stays while one runs (a forced
         // `normal` does not end it) or its lease is open.
         const coding = this.inflight > 0 || this.mode() === 'coding';
         const chat = [lane.models.short, lane.models.long, coding ? undefined : lane.models.coder];
         if (typeof m.name !== 'string' || !chat.includes(m.name)) continue;
-        await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
+        const r = await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
+        done &&= r.ok;
       }
+      return done;
     } catch {
-      // The lane is off or slow: the next read tries again.
+      return false; // The lane is off or slow: the next read tries again.
     }
   }
 
