@@ -58,7 +58,10 @@ export interface CortexOptions {
 }
 
 export interface RenderConfig {
-  /** Answers `{"holds": ["laneId", ...]}` while a render job runs. */
+  /**
+   * Answers `{"holds": ["laneId", ...]}` while a render job runs. It may add `"away": ["laneId", ...]` while a
+   * test runs on a card (PET-1382): that lane leaves the chat lanes like a held one, but keeps its models.
+   */
   statusUrl: string;
   /** The only lanes a render may hold. */
   lanes: string[];
@@ -124,6 +127,8 @@ export class Cortex {
   private inflight = 0;
   private imaging = 0;
   private holds = new Set<string>();
+  /** The held lanes that a test asked for, not a render. Cortex never unloads them. */
+  private away = new Set<string>();
   private holdsUntil = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
@@ -217,9 +222,10 @@ export class Cortex {
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
-      const { holds } = (await r.json()) as { holds?: unknown };
+      const { holds, away } = (await r.json()) as { holds?: unknown; away?: unknown };
       if (!Array.isArray(holds)) return;
-      this.holds = new Set(render.lanes.filter((id) => holds.includes(id)));
+      this.away = new Set(Array.isArray(away) ? render.lanes.filter((id) => away.includes(id)) : []);
+      this.holds = new Set(render.lanes.filter((id) => holds.includes(id) || this.away.has(id)));
       this.holdsUntil = this.now() + HOLD_TTL_MS;
     } catch {
       return; // No renderer is listening, which is the normal state.
@@ -227,7 +233,8 @@ export class Cortex {
     // With no free card up, the held lanes are serving Qwen: unloading them would force a cold load every 15 s.
     // "Free" means a lane this mode would use for chat, so a boost lane does not count during a coding lease.
     const free = this.plan('short').some((c) => !this.holds.has(c.lane.id) && this.health.get(c.lane.id)?.up !== false);
-    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id)).map((l) => this.unloadChat(l)));
+    // A test on an away lane loads these models itself, so dropping them would break the test.
+    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id) && !this.away.has(l.id)).map((l) => this.unloadChat(l)));
   }
 
   private async unloadChat(lane: LaneConfig): Promise<void> {
@@ -334,6 +341,7 @@ export class Cortex {
       mode: this.mode(),
       imaging: this.imaging,
       renderHolds: [...this.held()],
+      away: [...this.held()].filter((id) => this.away.has(id)),
       coderInflight: this.inflight,
       leaseEndsAt: this.leaseUntil > t ? new Date(this.leaseUntil).toISOString() : null,
       override: this.override && this.override.until > t ? { mode: this.override.mode, until: new Date(this.override.until).toISOString() } : null,

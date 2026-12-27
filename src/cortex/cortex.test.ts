@@ -547,6 +547,30 @@ describe("render holds", () => {
     expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["laptop", "small", "floor"]);
   });
 
+  test("an away lane leaves the chat lanes like a held one, but keeps its models", async () => {
+    const unloaded: string[] = [];
+    let answer: unknown = { holds: [], away: ["laptop", "floor"] };
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json(answer);
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }, { name: "qwen3:4b" }] });
+      unloaded.push(`${new URL(url).hostname}:${(JSON.parse(String(init?.body)) as { model: string }).model}`);
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => 1, fetchImpl, render });
+    await cx.readHolds();
+    expect(cx.status().away).toEqual(["laptop"]);
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor", "small", "laptop"]);
+    expect(unloaded).toEqual([]);
+    answer = { holds: ["small"], away: ["laptop"] };
+    await cx.readHolds();
+    expect(unloaded).toEqual(["small:qwen3:4b"]);
+    answer = { holds: [] };
+    await cx.readHolds();
+    expect(cx.status().away).toEqual([]);
+    expect(cx.plan("short")[0]!.lane.id).toBe("laptop");
+  });
+
   test("an empty answer releases at once, and a renderer that vanishes releases after 60 s", async () => {
     const r = rig();
     await r.cx.readHolds();
