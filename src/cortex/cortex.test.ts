@@ -547,6 +547,112 @@ describe("render holds", () => {
     expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["laptop", "small", "floor"]);
   });
 
+  test("an away lane is emptied once, then left alone, even when coding ends", async () => {
+    const unloaded: string[] = [];
+    let answer: unknown = { holds: [], away: ["laptop", "floor"] };
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json(answer);
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }, { name: "qwen3:4b" }] });
+      unloaded.push(`${new URL(url).hostname}:${(JSON.parse(String(init?.body)) as { model: string }).model}`);
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => 1, fetchImpl, render });
+    await cx.readHolds();
+    expect(cx.status().away).toEqual(["laptop"]);
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor", "small", "laptop"]);
+    expect(unloaded).toEqual(["laptop:qwen3-gpu:14b"]);
+    unloaded.length = 0;
+    answer = { holds: ["small"], away: ["laptop"] };
+    await cx.readHolds();
+    expect(unloaded).toEqual(["small:qwen3:4b"]);
+    unloaded.length = 0;
+    cx.setOverride("coding");
+    await cx.tick();
+    cx.setOverride("auto");
+    await cx.tick();
+    expect(unloaded.filter((u) => u.startsWith("laptop:"))).toEqual([]);
+    answer = { holds: [] };
+    await cx.readHolds();
+    expect(cx.status().away).toEqual([]);
+    expect(cx.plan("short")[0]!.lane.id).toBe("laptop");
+  });
+
+  test("an away lane that could not be emptied is tried again until it is", async () => {
+    let status = 500;
+    let posts = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json({ holds: [], away: ["laptop"] });
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }] });
+      posts++;
+      return new Response("{}", { status });
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => 1, fetchImpl, render });
+    cx.health.set("floor", { up: false, at: 1 });
+    cx.health.set("small", { up: false, at: 1 });
+    await cx.readHolds();
+    expect(posts).toBe(0); // no free card: skipped, not done
+    cx.health.set("floor", { up: true, at: 2 });
+    await cx.readHolds();
+    status = 200;
+    await cx.readHolds();
+    await cx.readHolds();
+    expect(posts).toBe(2); // one refused, one that worked, then left alone
+  });
+
+  test("an away lane is emptied again after the relay was quiet long enough to give it back", async () => {
+    let t = 1;
+    let down = false;
+    let posts = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === render.statusUrl) {
+        if (down) throw new Error("ECONNREFUSED");
+        return Response.json({ holds: [], away: ["laptop"] });
+      }
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }] });
+      posts++;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => t, fetchImpl, render });
+    await cx.readHolds();
+    down = true;
+    t += 61_000;
+    await cx.readHolds();
+    expect(cx.held().size).toBe(0);
+    down = false;
+    await cx.readHolds();
+    await cx.readHolds();
+    expect(posts).toBe(2);
+  });
+
+  test("an away lane that served a failover chat call is emptied again when a card is free", async () => {
+    let unloads = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json({ holds: [], away: ["laptop"] });
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }] });
+      unloads++;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => 1, fetchImpl, render });
+    await cx.readHolds();
+    for (const id of ["floor", "small"]) cx.health.set(id, { up: false, at: 1 });
+    const chat = (async (input: string | URL | Request) => {
+      if (!String(input).startsWith("http://laptop")) throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+      return Response.json({ response: "ok", done: true });
+    }) as unknown as typeof fetch;
+    const r = await cortexProvider(cx, chat)({ prompt: "hi" } as never, new AbortController().signal);
+    expect((r as { lane?: string }).lane).toBe("laptop");
+    await cx.readHolds();
+    expect(unloads).toBe(1); // still no free card
+    cx.health.set("floor", { up: true, at: 2 });
+    await cx.readHolds();
+    await cx.readHolds();
+    expect(unloads).toBe(2);
+  });
+
   test("an empty answer releases at once, and a renderer that vanishes releases after 60 s", async () => {
     const r = rig();
     await r.cx.readHolds();

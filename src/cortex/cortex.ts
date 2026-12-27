@@ -58,7 +58,10 @@ export interface CortexOptions {
 }
 
 export interface RenderConfig {
-  /** Answers `{"holds": ["laneId", ...]}` while a render job runs. */
+  /**
+   * Answers `{"holds": ["laneId", ...]}` while a render job runs. It may add `"away": ["laneId", ...]` while a
+   * test runs on a card (PET-1382): that lane leaves the chat lanes like a held one, but keeps its models.
+   */
   statusUrl: string;
   /** The only lanes a render may hold. */
   lanes: string[];
@@ -124,6 +127,10 @@ export class Cortex {
   private inflight = 0;
   private imaging = 0;
   private holds = new Set<string>();
+  /** The held lanes that a test asked for, not a render. Cortex unloads each once, as it goes away. */
+  private away = new Set<string>();
+  /** The away lanes already emptied. A skipped or failed unload stays out, so the next read tries again. */
+  private emptied = new Set<string>();
   private holdsUntil = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
@@ -206,6 +213,11 @@ export class Cortex {
     return this.held().has(laneId);
   }
 
+  /** A chat request ran on this lane, so an away lane needs emptying again. */
+  served(laneId: string): void {
+    this.emptied.delete(laneId);
+  }
+
   /**
    * Read which lanes the renderer wants, then drop the chat models on those cards. Ollama unloads a model only after its
    * running request ends, so a call in flight finishes first. Other models on the card, such as the embedder, stay.
@@ -217,9 +229,12 @@ export class Cortex {
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
-      const { holds } = (await r.json()) as { holds?: unknown };
+      const { holds, away } = (await r.json()) as { holds?: unknown; away?: unknown };
       if (!Array.isArray(holds)) return;
-      this.holds = new Set(render.lanes.filter((id) => holds.includes(id)));
+      this.away = new Set(Array.isArray(away) ? render.lanes.filter((id) => away.includes(id)) : []);
+      this.holds = new Set(render.lanes.filter((id) => holds.includes(id) || this.away.has(id)));
+      // After an expired hold the lane has served chat again, so it needs emptying again.
+      if (this.holdsUntil <= this.now()) this.emptied.clear();
       this.holdsUntil = this.now() + HOLD_TTL_MS;
     } catch {
       return; // No renderer is listening, which is the normal state.
@@ -227,24 +242,37 @@ export class Cortex {
     // With no free card up, the held lanes are serving Qwen: unloading them would force a cold load every 15 s.
     // "Free" means a lane this mode would use for chat, so a boost lane does not count during a coding lease.
     const free = this.plan('short').some((c) => !this.holds.has(c.lane.id) && this.health.get(c.lane.id)?.up !== false);
-    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id)).map((l) => this.unloadChat(l)));
+    // A test loads its own models on an away lane, so the lane is emptied once, before the test starts, and then left alone.
+    this.emptied = new Set([...this.emptied].filter((id) => this.away.has(id)));
+    if (!free) return;
+    await Promise.all(
+      this.lanes
+        .filter((l) => this.holds.has(l.id) && !this.emptied.has(l.id))
+        .map(async (l) => {
+          if ((await this.unloadChat(l)) && this.away.has(l.id)) this.emptied.add(l.id);
+        }),
+    );
   }
 
-  private async unloadChat(lane: LaneConfig): Promise<void> {
+  /** True once the lane has been asked to drop every chat model it reported. */
+  private async unloadChat(lane: LaneConfig): Promise<boolean> {
     try {
       const ps = await this.f(`${lane.url}/api/ps`, { signal: AbortSignal.timeout(5000) });
-      if (!ps.ok) return;
+      if (!ps.ok) return false;
       const { models = [] } = (await ps.json()) as { models?: Array<{ name?: unknown }> };
+      let done = true;
       for (const m of models) {
         // Read after the await: a coder request wins over a render, so the coder stays while one runs (a forced
         // `normal` does not end it) or its lease is open.
         const coding = this.inflight > 0 || this.mode() === 'coding';
         const chat = [lane.models.short, lane.models.long, coding ? undefined : lane.models.coder];
         if (typeof m.name !== 'string' || !chat.includes(m.name)) continue;
-        await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
+        const r = await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
+        done &&= r.ok;
       }
+      return done;
     } catch {
-      // The lane is off or slow: the next read tries again.
+      return false; // The lane is off or slow: the next read tries again.
     }
   }
 
@@ -310,7 +338,7 @@ export class Cortex {
     if (this.lastMode === 'coding' && m === 'normal' && this.inflight === 0) {
       const results = await Promise.all(
         this.lanes
-          .filter((l) => l.models.coder)
+          .filter((l) => l.models.coder && !(this.held().has(l.id) && this.away.has(l.id)))
           .map((l) => this.f(`${l.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: l.models.coder, keep_alive: 0 }), signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false)),
       );
       // A failed unload is retried on the next tick, so a lane that was down does not keep the coder loaded.
@@ -334,6 +362,7 @@ export class Cortex {
       mode: this.mode(),
       imaging: this.imaging,
       renderHolds: [...this.held()],
+      away: [...this.held()].filter((id) => this.away.has(id)),
       coderInflight: this.inflight,
       leaseEndsAt: this.leaseUntil > t ? new Date(this.leaseUntil).toISOString() : null,
       override: this.override && this.override.until > t ? { mode: this.override.mode, until: new Date(this.override.until).toISOString() } : null,
