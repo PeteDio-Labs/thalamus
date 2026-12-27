@@ -213,6 +213,11 @@ export class Cortex {
     return this.held().has(laneId);
   }
 
+  /** A chat request ran on this lane, so an away lane needs emptying again. */
+  served(laneId: string): void {
+    this.emptied.delete(laneId);
+  }
+
   /**
    * Read which lanes the renderer wants, then drop the chat models on those cards. Ollama unloads a model only after its
    * running request ends, so a call in flight finishes first. Other models on the card, such as the embedder, stay.

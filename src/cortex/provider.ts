@@ -31,6 +31,8 @@ export function cortexProvider(cortex: Cortex, fetchImpl: typeof fetch = fetch):
         if (!neverSent(e)) throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lane: lane.id, hops });
         last = e;
       } finally {
+        // A chat call that failed over to an away lane loads its model again (PET-1382).
+        if (need !== 'coder') cortex.served(lane.id);
         busy.set(lane.id, (busy.get(lane.id) ?? 1) - 1);
       }
     }
