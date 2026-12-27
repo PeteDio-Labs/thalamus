@@ -228,6 +228,8 @@ export class Cortex {
       if (!Array.isArray(holds)) return;
       this.away = new Set(Array.isArray(away) ? render.lanes.filter((id) => away.includes(id)) : []);
       this.holds = new Set(render.lanes.filter((id) => holds.includes(id) || this.away.has(id)));
+      // After an expired hold the lane has served chat again, so it needs emptying again.
+      if (this.holdsUntil <= this.now()) this.emptied.clear();
       this.holdsUntil = this.now() + HOLD_TTL_MS;
     } catch {
       return; // No renderer is listening, which is the normal state.

@@ -601,6 +601,32 @@ describe("render holds", () => {
     expect(posts).toBe(2); // one refused, one that worked, then left alone
   });
 
+  test("an away lane is emptied again after the relay was quiet long enough to give it back", async () => {
+    let t = 1;
+    let down = false;
+    let posts = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === render.statusUrl) {
+        if (down) throw new Error("ECONNREFUSED");
+        return Response.json({ holds: [], away: ["laptop"] });
+      }
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3-gpu:14b" }] });
+      posts++;
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => t, fetchImpl, render });
+    await cx.readHolds();
+    down = true;
+    t += 61_000;
+    await cx.readHolds();
+    expect(cx.held().size).toBe(0);
+    down = false;
+    await cx.readHolds();
+    await cx.readHolds();
+    expect(posts).toBe(2);
+  });
+
   test("an empty answer releases at once, and a renderer that vanishes releases after 60 s", async () => {
     const r = rig();
     await r.cx.readHolds();
