@@ -13,7 +13,7 @@ import { HOSTED, UsageError, type CallResult, type LlmRequest, type Provider, ty
 export interface ProviderSetup {
   model: string;
   call: ProviderCall;
-  concurrency: number;
+  concurrency: number | (() => number);
   /** USD per million tokens. Ollama is 0. */
   usdPerMTokIn: number;
   usdPerMTokOut: number;
@@ -55,6 +55,11 @@ export class Gateway {
   private queues = new Map<Provider, PriorityQueue>();
   constructor(private o: GatewayOptions) {
     for (const [p, s] of Object.entries(o.providers) as Array<[Provider, ProviderSetup]>) this.queues.set(p, new PriorityQueue(s.concurrency));
+  }
+
+  /** A provider's cap rose: start the calls that wait for it. */
+  kick(provider: Provider): void {
+    this.queues.get(provider)?.kick();
   }
 
   depth(): Record<string, number> {

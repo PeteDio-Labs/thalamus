@@ -44,6 +44,8 @@ export async function handleImages(req: Request, caller: string, lane: Upstream,
   if (b.size !== undefined && !(typeof b.size === 'string' && SIZES.has(b.size))) return bad(`size must be one of ${[...SIZES].join(', ')}`);
   if (b.response_format !== undefined && b.response_format !== 'b64_json') return bad('response_format must be b64_json');
   const body = JSON.stringify({ prompt: b.prompt, n: 1, size: b.size ?? '1024x1024', response_format: 'b64_json', model: lane.model });
+  // The image server shares the boost card, so it cannot start while a render holds that card.
+  if (cortex?.boostRendering()) return bad('the image card is rendering; try again later', 503);
   const release = await cortex?.beginImage();
   try {
     return await lane.send('/v1/images/generations', { body, headers: { 'content-type': 'application/json' } }, req, caller, tracker, input, started, validImage);

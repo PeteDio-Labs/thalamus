@@ -13,6 +13,11 @@
  * while a coder request runs and until the lease has been idle for `idleMs`. A person can force a mode
  * with `setOverride`. When coding ends, Cortex unloads the coder from the card so the 14B can load.
  *
+ * A render job may hold a lane (PET-1383). Every `probeMs` Cortex reads the lane ids the job holds from
+ * LLM_RENDER_STATUS_URL, takes them out of short and long requests, and unloads their chat models so the
+ * renderer gets the card. Only lanes named in LLM_RENDER_LANES can be held, and one floor lane is never
+ * among them, so Qwen always has a card. If no lane outside the hold is up, the held lanes serve anyway.
+ *
  * Config is one JSON array in LLM_CORTEX_LANES. With it unset, Cortex is off and the gateway keeps its
  * single Ollama lane.
  */
@@ -49,6 +54,30 @@ export interface CortexOptions {
   probeMs?: number;
   now?: () => number;
   fetchImpl?: typeof fetch;
+  render?: RenderConfig;
+}
+
+export interface RenderConfig {
+  /** Answers `{"holds": ["laneId", ...]}` while a render job runs. */
+  statusUrl: string;
+  /** The only lanes a render may hold. */
+  lanes: string[];
+}
+
+/** A hold ends this long after the last good read, so a renderer that vanishes gives its cards back. */
+const HOLD_TTL_MS = 60_000;
+
+/** Parse LLM_RENDER_STATUS_URL and LLM_RENDER_LANES. Both unset is off. One alone, or lanes that would leave Qwen no card, stops startup. */
+export function parseRender(url: string | undefined, raw: string | undefined, lanes: LaneConfig[]): RenderConfig | undefined {
+  const statusUrl = url?.trim() ?? '';
+  const ids = (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!statusUrl && !ids.length) return undefined;
+  if (!statusUrl || !ids.length) throw new ConfigError('LLM_RENDER_STATUS_URL and LLM_RENDER_LANES go together');
+  if (!/^https?:\/\/\S+$/.test(statusUrl)) throw new ConfigError('LLM_RENDER_STATUS_URL must be an http(s) URL');
+  const unknown = ids.find((id) => !lanes.some((l) => l.id === id));
+  if (unknown !== undefined) throw new ConfigError(`LLM_RENDER_LANES names no Cortex lane: ${unknown.slice(0, 40)}`);
+  if (!lanes.some((l) => l.role === 'floor' && l.models.short && !ids.includes(l.id))) throw new ConfigError('LLM_RENDER_LANES must leave one floor lane with models.short for Qwen');
+  return { statusUrl, lanes: ids };
 }
 
 const LANE_ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
@@ -94,6 +123,10 @@ export class Cortex {
   private leaseUntil = 0;
   private inflight = 0;
   private imaging = 0;
+  private holds = new Set<string>();
+  private holdsUntil = 0;
+  /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
+  onSlots?: () => void;
   private override: { mode: Mode; until: number } | null = null;
   private lastMode: Mode = 'normal';
   private now: () => number;
@@ -163,6 +196,69 @@ export class Cortex {
     return this.imaging > 0 && this.lanes.some((l) => l.id === laneId && l.role === 'boost');
   }
 
+  /** The lanes a render holds now. Empty once the last good read is too old. */
+  held(): Set<string> {
+    return this.holdsUntil > this.now() ? this.holds : new Set();
+  }
+
+  /** True when a request pinned to this lane must be refused because a render holds its card. */
+  rendering(laneId: string): boolean {
+    return this.held().has(laneId);
+  }
+
+  /**
+   * Read which lanes the renderer wants, then drop the chat models on those cards. Ollama unloads a model only after its
+   * running request ends, so a call in flight finishes first. Other models on the card, such as the embedder, stay.
+   * A failed read changes nothing, and the last holds expire on their own.
+   */
+  async readHolds(): Promise<void> {
+    const render = this.o.render;
+    if (!render) return;
+    try {
+      const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
+      if (!r.ok) return;
+      const { holds } = (await r.json()) as { holds?: unknown };
+      if (!Array.isArray(holds)) return;
+      this.holds = new Set(render.lanes.filter((id) => holds.includes(id)));
+      this.holdsUntil = this.now() + HOLD_TTL_MS;
+    } catch {
+      return; // No renderer is listening, which is the normal state.
+    }
+    // With no free card up, the held lanes are serving Qwen: unloading them would force a cold load every 15 s.
+    // "Free" means a lane this mode would use for chat, so a boost lane does not count during a coding lease.
+    const free = this.plan('short').some((c) => !this.holds.has(c.lane.id) && this.health.get(c.lane.id)?.up !== false);
+    if (free) await Promise.all(this.lanes.filter((l) => this.holds.has(l.id)).map((l) => this.unloadChat(l)));
+  }
+
+  private async unloadChat(lane: LaneConfig): Promise<void> {
+    try {
+      const ps = await this.f(`${lane.url}/api/ps`, { signal: AbortSignal.timeout(5000) });
+      if (!ps.ok) return;
+      const { models = [] } = (await ps.json()) as { models?: Array<{ name?: unknown }> };
+      for (const m of models) {
+        // Read after the await: a coder request wins over a render, so the coder stays while one runs (a forced
+        // `normal` does not end it) or its lease is open.
+        const coding = this.inflight > 0 || this.mode() === 'coding';
+        const chat = [lane.models.short, lane.models.long, coding ? undefined : lane.models.coder];
+        if (typeof m.name !== 'string' || !chat.includes(m.name)) continue;
+        await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
+      }
+    } catch {
+      // The lane is off or slow: the next read tries again.
+    }
+  }
+
+  /** Calls the gateway runs at once. While lanes are held, the rest wait in the priority queue, before their deadline starts. */
+  slots(): number {
+    const held = this.held();
+    return Math.max(1, cortexSlots(this.lanes.filter((l) => !held.has(l.id))));
+  }
+
+  /** True while a render holds a boost card, which the image server shares. */
+  boostRendering(): boolean {
+    return this.lanes.some((l) => l.role === 'boost' && this.rendering(l.id));
+  }
+
   get coderInflight(): number {
     return this.inflight;
   }
@@ -183,8 +279,10 @@ export class Cortex {
     const pick = (l: LaneConfig): string | undefined => (need === 'coder' ? l.models.coder : need === 'long' ? (l.models.long ?? l.models.short) : l.models.short);
     let pool = this.lanes.filter((l) => pick(l));
     if (need !== 'coder' && (coding || this.imaging > 0)) pool = pool.filter((l) => l.role !== 'boost');
+    // A coder request is not held back. For the rest, a held lane comes after every free lane that is up, so it serves only as a failover.
+    const held = need === 'coder' ? new Set<string>() : this.held();
     const tier = { boost: 0, floor: 1, last: 2 };
-    const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 3 : 0) + tier[l.role];
+    const rank = (l: LaneConfig) => (this.health.get(l.id)?.up === false ? 8 : 0) + (held.has(l.id) ? 4 : 0) + tier[l.role];
     return pool
       .map((l, i) => ({ l, i }))
       .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
@@ -224,8 +322,9 @@ export class Cortex {
 
   start(): () => void {
     const every = this.o.probeMs ?? 15_000;
-    void this.probe();
-    const t = setInterval(() => void this.probe().then(() => this.tick()), every);
+    const holds = () => this.readHolds().then(() => this.onSlots?.());
+    void this.probe().then(holds);
+    const t = setInterval(() => void this.probe().then(() => this.tick()).then(holds), every);
     return () => clearInterval(t);
   }
 
@@ -234,6 +333,7 @@ export class Cortex {
     return {
       mode: this.mode(),
       imaging: this.imaging,
+      renderHolds: [...this.held()],
       coderInflight: this.inflight,
       leaseEndsAt: this.leaseUntil > t ? new Date(this.leaseUntil).toISOString() : null,
       override: this.override && this.override.until > t ? { mode: this.override.mode, until: new Date(this.override.until).toISOString() } : null,

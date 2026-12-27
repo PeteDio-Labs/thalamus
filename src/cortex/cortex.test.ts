@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
 import { createApp } from "../app";
-import { Cortex, needFor, neverSent, parseLanes, type LaneConfig } from "./cortex";
+import { PriorityQueue } from "../llm/queue";
+import { Cortex, needFor, neverSent, parseLanes, parseRender, type LaneConfig } from "./cortex";
 import { cortexProvider } from "./provider";
 import { parseCoderTokens } from "./openai";
 
@@ -502,4 +503,112 @@ describe("a last-resort lane", () => {
 test("a last lane adds no queue slot", () => {
   const lanes = [...LANES, { id: "spare", url: "http://spare:11434", role: "last", models: { short: "qwen3:4b" } }];
   expect(cortexSlots(parseLanes(JSON.stringify(lanes)))).toBe(2);
+});
+
+describe("render holds", () => {
+  const three: LaneConfig[] = [...LANES, { id: "small", url: "http://small:11434", role: "floor", models: { short: "qwen3:4b" } }];
+  const render = { statusUrl: "http://render/holds", lanes: ["laptop", "small"] };
+
+  function rig(holds: unknown = ["laptop", "small", "floor"]) {
+    let t = 1_000_000;
+    let answer: unknown = holds;
+    const unloaded: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === render.statusUrl) {
+        if (answer === null) throw new Error("ECONNREFUSED");
+        return Response.json({ holds: answer });
+      }
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "qwen3:4b" }, { name: "qwen3-gpu:14b" }, { name: "qwen3-embedding:0.6b" }] });
+      unloaded.push(`${new URL(url).hostname}:${(JSON.parse(String(init?.body)) as { model: string }).model}`);
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => t, fetchImpl, render });
+    return { cx, unloaded, advance: (ms: number) => (t += ms), answer: (a: unknown) => (answer = a) };
+  }
+
+  test("held lanes leave short and long requests, a lane outside LLM_RENDER_LANES cannot be held, and the embedder stays", async () => {
+    const { cx, unloaded } = rig();
+    await cx.readHolds();
+    expect(cx.status().renderHolds).toEqual(["laptop", "small"]);
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["floor", "laptop", "small"]);
+    expect(cx.plan("long").map((c) => c.lane.id)).toEqual(["floor", "laptop", "small"]);
+    expect(cx.plan("coder").map((c) => c.lane.id)).toEqual(["laptop"]);
+    expect(cx.slots()).toBe(1);
+    expect(cx.boostRendering()).toBe(true);
+    expect(unloaded.sort()).toEqual(["laptop:qwen3-gpu:14b", "small:qwen3:4b"]);
+  });
+
+  test("when the free lane is down, the held lanes serve and keep their models", async () => {
+    const { cx, unloaded } = rig();
+    cx.health.set("floor", { up: false, at: 1 });
+    await cx.readHolds();
+    expect(unloaded).toEqual([]);
+    expect(cx.plan("short").map((c) => c.lane.id)).toEqual(["laptop", "small", "floor"]);
+  });
+
+  test("an empty answer releases at once, and a renderer that vanishes releases after 60 s", async () => {
+    const r = rig();
+    await r.cx.readHolds();
+    r.answer([]);
+    await r.cx.readHolds();
+    expect(r.cx.held().size).toBe(0);
+    r.answer(["small"]);
+    await r.cx.readHolds();
+    r.answer(null);
+    await r.cx.readHolds();
+    expect(r.cx.rendering("small")).toBe(true);
+    r.advance(60_001);
+    expect(r.cx.rendering("small")).toBe(false);
+  });
+
+  test("in coding mode a free boost lane is not a free card, so the held floor keeps its model", async () => {
+    const { cx, unloaded } = rig(["small"]);
+    cx.health.set("floor", { up: false, at: 1 });
+    cx.begin();
+    await cx.readHolds();
+    expect(unloaded).toEqual([]);
+  });
+
+  test("a forced normal mode does not unload a coder that is serving", async () => {
+    const t = 1;
+    const unloaded: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === render.statusUrl) return Response.json({ holds: ["laptop"] });
+      if (url.endsWith("/api/ps")) return Response.json({ models: [{ name: "coder:14b" }] });
+      unloaded.push(String(init?.body));
+      return new Response("{}");
+    }) as unknown as typeof fetch;
+    const cx = new Cortex(three, { now: () => t, fetchImpl, render });
+    cx.begin();
+    cx.setOverride("normal");
+    await cx.readHolds();
+    expect(unloaded).toEqual([]);
+  });
+
+  test("a waiting call starts when the cap rises, with no other call finishing", async () => {
+    let cap = 1;
+    const q = new PriorityQueue(() => cap);
+    let ran = false;
+    let finish = () => {};
+    const first = q.add(0, () => new Promise<void>((r) => (finish = r)));
+    const second = q.add(0, async () => void (ran = true));
+    expect(ran).toBe(false);
+    cap = 2;
+    q.kick();
+    await second;
+    expect(ran).toBe(true);
+    finish();
+    await first;
+  });
+
+  test("startup refuses a setting that leaves Qwen no card, names no lane, or is half set", () => {
+    expect(parseRender(undefined, "", three)).toBeUndefined();
+    expect(parseRender(render.statusUrl, "laptop, small", three)).toEqual(render);
+    expect(() => parseRender(render.statusUrl, "laptop,small,floor", three)).toThrow(ConfigError);
+    expect(() => parseRender(render.statusUrl, "nope", three)).toThrow(ConfigError);
+    expect(() => parseRender(render.statusUrl, "", three)).toThrow(ConfigError);
+    expect(() => parseRender(undefined, "laptop", three)).toThrow(ConfigError);
+  });
 });
