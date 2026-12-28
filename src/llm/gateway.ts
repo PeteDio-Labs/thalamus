@@ -40,7 +40,18 @@ export interface GatewayOptions {
   /** Monthly cap in USD across every hosted lane. A call is refused once recorded spend reaches it. */
   hostedMonthlyCapUsd: number;
   now?: () => Date;
+  /** Render mode: while `active`, a local call from a `live` caller goes to Haiku and every other one is deferred. */
+  renderMode?: { active: () => boolean; live: ReadonlySet<string> };
 }
+
+/** A chat's messages as the system and prompt that a hosted call takes. */
+const flatten = (messages: Array<Record<string, unknown>>) => {
+  const text = (system: boolean) => messages.filter((m) => (m.role === 'system') === system).map((m) => String(m.content ?? '')).join('\n\n');
+  return { chat: undefined, system: text(true), prompt: text(false) };
+};
+
+/** The start of the error on a call that render mode turned away. The caller runs it again after the render. */
+export const DEFERRED = 'deferred:';
 
 export interface AskResult {
   ok: boolean;
@@ -117,6 +128,13 @@ export class Gateway {
     };
 
     if ('error' in applied) return finish('error', { error: applied.error });
+    if (req.provider === 'ollama' && this.o.renderMode?.active()) {
+      // A tool loop or a JSON schema needs the local model, so it waits too. A chat with no tools is one prompt.
+      if (this.o.renderMode.live.has(req.caller) && !req.chat?.tools?.length && !req.jsonSchema && this.o.providers.haiku) {
+        return this.attempt({ ...input, provider: 'haiku', lane: undefined, numCtx: undefined, ...(input.chat ? flatten(input.chat.messages) : {}) }, retry);
+      }
+      return finish('error', { error: `${DEFERRED} the lab is rendering; run this again after the render` });
+    }
     if (req.jsonSchema && req.provider !== 'ollama') return finish('error', { error: 'jsonSchema applies to ollama only' });
     if ((req.lane || req.numCtx) && req.provider !== 'ollama') return finish('error', { error: 'lane and numCtx apply to ollama only' });
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });

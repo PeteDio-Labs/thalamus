@@ -1,3 +1,4 @@
+import { DEFERRED } from "./llm/gateway";
 import { identify, mayClaim, type CallerAuth, type Identity } from "./callers";
 import { traceFrom, traceHeaders } from "./trace";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
@@ -107,7 +108,8 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
   });
-  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502, headers: traceHeaders(r.record.traceId) });
+  const deferred = !r.ok && r.record.error?.startsWith(DEFERRED);
+  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : deferred ? 503 : r.record.result === "budget_blocked" ? 429 : 502, headers: { ...traceHeaders(r.record.traceId), ...(deferred ? { "retry-after": "600" } : {}) } });
 }
 
 const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent"]);
@@ -160,9 +162,10 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
     chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | Record<string, unknown> | undefined, numCtx: b.numCtx as number | undefined },
   });
   const m = r.message as { tool_calls?: unknown } | undefined;
+  const deferred = !r.ok && r.record.error?.startsWith(DEFERRED);
   return Response.json(
     { ok: r.ok, text: r.text, toolCalls: m?.tool_calls ?? [], doneReason: r.doneReason ?? null, tokensIn: r.record.tokensIn, tokensOut: r.record.tokensOut, record: r.record },
-    { status: r.ok ? 200 : 502, headers: traceHeaders(r.record.traceId) },
+    { status: r.ok ? 200 : deferred ? 503 : 502, headers: { ...traceHeaders(r.record.traceId), ...(deferred ? { "retry-after": "600" } : {}) } },
   );
 }
 
@@ -187,9 +190,14 @@ export async function handleMode(req: Request, llm: Llm): Promise<Response> {
   }
   const unknown = Object.keys(b ?? {}).filter((k) => k !== "mode" && k !== "minutes");
   if (!b || typeof b !== "object" || Array.isArray(b) || unknown.length) return Response.json({ error: unknown.length ? `unknown field: ${unknown[0]}` : "body must be an object" }, { status: 400 });
-  if (b.mode !== "coding" && b.mode !== "normal" && b.mode !== "auto") return Response.json({ error: "mode must be coding, normal or auto" }, { status: 400 });
+  if (b.mode !== "coding" && b.mode !== "normal" && b.mode !== "render" && b.mode !== "auto") return Response.json({ error: "mode must be coding, normal, render or auto" }, { status: 400 });
   if (b.minutes !== undefined && !(Number.isInteger(b.minutes) && (b.minutes as number) >= 1 && (b.minutes as number) <= 480)) return Response.json({ error: "minutes must be 1-480" }, { status: 400 });
-  llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
+  if (b.mode === "render") {
+    if (!(await llm.cortex!.renderAll((b.minutes as number | undefined) ?? 480))) return Response.json({ error: "no renderer is configured (LLM_RENDER_STATUS_URL)" }, { status: 409 });
+  } else {
+    if (b.mode === "auto") await llm.cortex!.endRenderAll();
+    llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
+  }
   return Response.json(llm.cortex!.status());
 }
 

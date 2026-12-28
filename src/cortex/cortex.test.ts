@@ -4,7 +4,7 @@ import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
 import { createApp } from "../app";
 import { PriorityQueue } from "../llm/queue";
-import { Cortex, needFor, neverSent, parseLanes, parseRender, type LaneConfig } from "./cortex";
+import { Cortex, needFor, neverSent, parseLanes, RENDER_IDLE_MS, RENDER_LOST_MS, parseRender, type LaneConfig } from "./cortex";
 import { cortexProvider } from "./provider";
 import { parseCoderTokens } from "./openai";
 
@@ -716,5 +716,59 @@ describe("render holds", () => {
     expect(() => parseRender(render.statusUrl, "nope", three)).toThrow(ConfigError);
     expect(() => parseRender(render.statusUrl, "", three)).toThrow(ConfigError);
     expect(() => parseRender(undefined, "laptop", three)).toThrow(ConfigError);
+  });
+});
+
+describe('render mode', () => {
+  const lanes = () => parseLanes(JSON.stringify([
+    { id: 'a', url: 'http://a:1', role: 'floor', models: { short: 'm' } },
+    { id: 'b', url: 'http://b:1', role: 'floor', models: { short: 'm' } },
+  ]));
+  const make = () => {
+    let t = 1_000_000;
+    let holds: string[] = [];
+    let up = true;
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (!up) throw new Error('down');
+      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'm' }] } : { holds });
+    }) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, now: () => t, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    return { cortex, calls, tick: (ms: number) => void (t += ms), hold: (h: string[]) => void (holds = h), down: () => void (up = false) };
+  };
+
+  test('holds every card, tells the renderer, and unloads them all', async () => {
+    const { cortex, calls } = make();
+    expect(await cortex.renderAll(60)).toBe(true);
+    expect([...cortex.held()].sort()).toEqual(['a', 'b']);
+    expect(calls).toContain('POST http://r:8530/all?minutes=2');
+    expect(calls).toContain('POST http://a:1/api/generate');
+  });
+
+  test('ends by itself when no card renders, when the renderer is gone, and at its limit', async () => {
+    const idle = make();
+    await idle.cortex.renderAll(480);
+    idle.hold(['b']);
+    idle.tick(RENDER_IDLE_MS);
+    await idle.cortex.readHolds();
+    expect(idle.cortex.renderingAll()).toBe(true);
+    idle.hold([]);
+    idle.tick(RENDER_IDLE_MS + 1);
+    await idle.cortex.readHolds();
+    expect(idle.cortex.renderingAll()).toBe(false);
+    expect(idle.calls).toContain('POST http://r:8530/all?minutes=0');
+
+    const lost = make();
+    await lost.cortex.renderAll(480);
+    lost.down();
+    lost.tick(RENDER_LOST_MS + 1);
+    await lost.cortex.readHolds();
+    expect(lost.cortex.renderingAll()).toBe(false);
+
+    const limit = make();
+    await limit.cortex.renderAll(1);
+    limit.tick(60_001);
+    expect(limit.cortex.renderingAll()).toBe(false);
   });
 });

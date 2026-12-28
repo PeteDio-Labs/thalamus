@@ -64,6 +64,7 @@ export async function handleCompletions(req: Request, cortex: Cortex, tracker: T
     return Response.json({ error: { message: 'messages must be a non-empty array', type: 'invalid_request_error' } }, { status: 400 });
   }
   const stream = b.stream === true;
+  if (cortex.renderingAll()) return Response.json({ error: { message: 'deferred: the lab is rendering; run this again after the render', type: 'server_error' } }, { status: 503, headers: { 'retry-after': '600' } });
   const plan = cortex.plan('coder');
   const target = plan[0];
   const at = new Date();

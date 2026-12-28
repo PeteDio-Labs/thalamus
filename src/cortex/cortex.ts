@@ -70,6 +70,11 @@ export interface RenderConfig {
 /** A hold ends this long after the last good read, so a renderer that vanishes gives its cards back. */
 const HOLD_TTL_MS = 60_000;
 
+/** Render mode (PET-1383 follow-up) ends itself after this long with no card rendering. */
+export const RENDER_IDLE_MS = 15 * 60_000;
+/** And after this long with no answer from the renderer. */
+export const RENDER_LOST_MS = 5 * 60_000;
+
 /** Parse LLM_RENDER_STATUS_URL and LLM_RENDER_LANES. Both unset is off. One alone, or lanes that would leave Qwen no card, stops startup. */
 export function parseRender(url: string | undefined, raw: string | undefined, lanes: LaneConfig[]): RenderConfig | undefined {
   const statusUrl = url?.trim() ?? '';
@@ -132,6 +137,10 @@ export class Cortex {
   /** The away lanes already emptied. A skipped or failed unload stays out, so the next read tries again. */
   private emptied = new Set<string>();
   private holdsUntil = 0;
+  /** Render mode: a person gave every card to the renderer until this time. In memory, so a restart ends it. */
+  private allUntil = 0;
+  private allBusyAt = 0;
+  private allHeardAt = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
   private override: { mode: Mode; until: number } | null = null;
@@ -205,12 +214,40 @@ export class Cortex {
 
   /** The lanes a render holds now. Empty once the last good read is too old. */
   held(): Set<string> {
+    if (this.renderingAll()) return new Set(this.lanes.map((l) => l.id));
     return this.holdsUntil > this.now() ? this.holds : new Set();
   }
 
   /** True when a request pinned to this lane must be refused because a render holds its card. */
   rendering(laneId: string): boolean {
     return this.held().has(laneId);
+  }
+
+  renderingAll(): boolean {
+    return this.allUntil > this.now();
+  }
+
+  /** Give every card to the renderer for up to `minutes`. False when no renderer is configured. */
+  async renderAll(minutes: number): Promise<boolean> {
+    if (!this.o.render) return false;
+    const t = this.now();
+    this.allUntil = t + minutes * 60_000;
+    this.allBusyAt = this.allHeardAt = t;
+    await this.readHolds();
+    return true;
+  }
+
+  async endRenderAll(): Promise<void> {
+    if (!this.allUntil) return;
+    this.allUntil = 0;
+    await this.tellRenderer(0);
+    this.onSlots?.();
+  }
+
+  /** The renderer lets a spare card (the one that stays on Qwen) take frames only while this is renewed. */
+  private async tellRenderer(minutes: number): Promise<void> {
+    if (!this.o.render) return;
+    await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => {});
   }
 
   /** A chat request ran on this lane, so an away lane needs emptying again. */
@@ -224,13 +261,26 @@ export class Cortex {
    * A failed read changes nothing, and the last holds expire on their own.
    */
   async readHolds(): Promise<void> {
+    await this.pollRenderer();
+    // Judged after the read, so a card that started since the last one counts.
+    if (this.renderingAll() && (this.now() - this.allHeardAt > RENDER_LOST_MS || this.now() - this.allBusyAt > RENDER_IDLE_MS)) await this.endRenderAll();
+  }
+
+  private async pollRenderer(): Promise<void> {
     const render = this.o.render;
     if (!render) return;
+    if (this.renderingAll()) {
+      await this.tellRenderer(2);
+      // Every chat model goes, with no free card kept back: calls wait or go hosted while this is on.
+      await Promise.all(this.lanes.map((l) => this.unloadChat(l).catch(() => false)));
+    }
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
       const { holds, away } = (await r.json()) as { holds?: unknown; away?: unknown };
       if (!Array.isArray(holds)) return;
+      this.allHeardAt = this.now();
+      if (holds.length) this.allBusyAt = this.now();
       this.away = new Set(Array.isArray(away) ? render.lanes.filter((id) => away.includes(id)) : []);
       this.holds = new Set(render.lanes.filter((id) => holds.includes(id) || this.away.has(id)));
       // After an expired hold the lane has served chat again, so it needs emptying again.
@@ -362,6 +412,7 @@ export class Cortex {
       mode: this.mode(),
       imaging: this.imaging,
       renderHolds: [...this.held()],
+      renderAllUntil: this.renderingAll() ? new Date(this.allUntil).toISOString() : null,
       away: [...this.held()].filter((id) => this.away.has(id)),
       coderInflight: this.inflight,
       leaseEndsAt: this.leaseUntil > t ? new Date(this.leaseUntil).toISOString() : null,

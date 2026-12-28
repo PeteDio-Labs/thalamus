@@ -131,7 +131,9 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     };
   };
   const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start };
+  const live = new Set((env.LLM_RENDER_LIVE_CALLERS ?? 'kuma-triage').split(',').map((s) => s.trim()).filter(Boolean));
+  const renderMode = cortex ? { active: () => cortex!.renderingAll(), live } : undefined;
+  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd, renderMode }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start };
   if (cortex) cortex.onSlots = () => rt!.gateway.kick('ollama');
   return rt;
 }
