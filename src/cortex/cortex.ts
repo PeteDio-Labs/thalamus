@@ -322,6 +322,7 @@ export class Cortex {
       // A renewal that waited behind a cancel is out of date.
       if (!this.o.render || (minutes && (this.ending || !this.allUntil))) return 'ok' as const;
       const lent = minutes ? this.lent() : '';
+      if (minutes && !lent) this.lentFree = ''; // the renderer may take the card back from here on
       const r = await this.f(new URL(`/all?minutes=${minutes}${lent ? `&lend=${lent}` : ''}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
       // A relay that answers no means the spare card never joins, so the status says it.
       if (r) this.spareRefused = !r.ok;

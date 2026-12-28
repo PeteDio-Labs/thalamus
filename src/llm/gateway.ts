@@ -179,14 +179,25 @@ export class Gateway {
       return await q.add(req.priority ?? 5, async () => {
         const started = Date.now();
         const queueMs = started - enqueued;
-        const late = turnedAway();
-        if (late) return late;
+        // Render mode can start while a call waits. A `now` call borrows the card inside its own turn: queueing a second
+        // time would wait for the slot it holds.
+        let run = req;
+        let card: { lane: string; done: () => void } | null = null;
+        const { renderMode } = this.o;
+        if (req.now && !req.lent && req.provider === 'ollama' && renderMode?.active() && renderMode.lend) {
+          card = await renderMode.lend();
+          if (!card) return finish('error', { queueMs, error: `${DEFERRED} the lab is rendering; run this again after the render` });
+          run = { ...req, lane: card.lane, lent: true };
+        } else {
+          const late = turnedAway();
+          if (late) return late;
+        }
         // Requests queued before any of them spent anything all passed the first check, so check again at run time.
         if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), req.timeoutMs ?? setup.timeoutMs);
         try {
-          const r = await setup.call(req, ac.signal);
+          const r = await setup.call(run, ac.signal);
           const cacheRead = r.cacheReadTokens ?? 0;
           const cacheWrite = r.cacheWriteTokens ?? 0;
           const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
@@ -207,6 +218,7 @@ export class Gateway {
           return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...((e as { lane?: string }).lane ? { lane: (e as { lane: string }).lane } : {}), ...((e as { hops?: string[] }).hops ? { hops: (e as { hops: string[] }).hops } : {}), ...billed, error: timedOut ? `no answer in ${req.timeoutMs ?? setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
+          card?.done();
         }
       });
     } catch (e) {

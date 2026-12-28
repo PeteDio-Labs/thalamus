@@ -221,6 +221,24 @@ describe('render mode', () => {
     expect(none.record.error).toStartWith('deferred:');
   });
 
+  test('a now call that waited in the queue borrows the card in its own turn', async () => {
+    let rendering = false;
+    let release = () => {};
+    let back = 0;
+    const held = setup(async (req) => {
+      if (req.prompt === 'first') await new Promise<void>((r) => (release = r));
+      return { text: req.lane ?? 'none', tokensIn: 1, tokensOut: 1 };
+    });
+    const g = new Gateway({ providers: { ollama: { ...held, lanes: ['a'], concurrency: () => 1 } }, tracker: new Tracker({ line: () => {} }), hostedMonthlyCapUsd: 100, renderMode: { active: () => rendering, live: new Set<string>(), lend: async () => ({ lane: 'a', done: () => void back++ }) } });
+    const first = g.ask({ caller: 'x', provider: 'ollama', prompt: 'first' });
+    const second = g.ask({ caller: 'x', provider: 'ollama', prompt: 'second', now: true });
+    await Bun.sleep(1);
+    rendering = true;
+    release();
+    await first;
+    expect([(await second).text, back]).toEqual(['a', 1]);
+  });
+
   test('with render mode off, the call stays local', async () => {
     expect((await gw({ ...on, active: () => false }).ask({ caller: 'kuma-triage', provider: 'ollama', prompt: 'p' })).text).toBe('local');
   });
