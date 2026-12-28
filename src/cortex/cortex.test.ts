@@ -4,7 +4,7 @@ import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
 import { createApp } from "../app";
 import { PriorityQueue } from "../llm/queue";
-import { Cortex, needFor, neverSent, parseLanes, RENDER_IDLE_MS, RENDER_LOST_MS, parseRender, type LaneConfig } from "./cortex";
+import { Cortex, needFor, neverSent, parseLanes, RENDER_IDLE_MS, LEND_IDLE_MS, RENDER_LOST_MS, parseRender, type LaneConfig } from "./cortex";
 import { cortexProvider } from "./provider";
 import { parseCoderTokens } from "./openai";
 
@@ -880,5 +880,33 @@ describe('render mode', () => {
     t += 120_000;
     await cortex.readHolds();
     expect(cortex.renderingAll()).toBe(false);
+  });
+
+  test('a now call borrows the spare card, keeps it for a few minutes, then gives it back', async () => {
+    let t = 1_000_000;
+    let holds = ['a', 'b'];
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(url);
+      if (url.includes('lend=a')) holds = ['b'];
+      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'm' }] } : { holds });
+    }) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, now: () => t, lendPollMs: 1, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    expect(await cortex.lend()).toBeNull(); // nothing to lend outside render mode
+    await cortex.renderAll(60);
+    const card = (await cortex.lend())!;
+    expect(card.lane).toBe('a');
+    expect([...cortex.held()]).toEqual(['b']);
+    calls.length = 0;
+    await cortex.readHolds();
+    expect(calls).not.toContain('http://a:1/api/ps'); // the lent card keeps its model
+    expect(calls).toContain('http://r:8530/all?minutes=2&lend=a');
+    card.done();
+    t += LEND_IDLE_MS + 1;
+    calls.length = 0;
+    await cortex.readHolds();
+    expect([...cortex.held()].sort()).toEqual(['a', 'b']);
+    expect(calls).toContain('http://r:8530/all?minutes=2');
+    expect(calls).toContain('http://a:1/api/ps');
   });
 });

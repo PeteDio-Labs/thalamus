@@ -210,6 +210,17 @@ describe('render mode', () => {
     expect(tools.record.error).toStartWith('deferred:');
   });
 
+  test('a now call runs on the borrowed card and hands it back, or is deferred', async () => {
+    let back = 0;
+    const lend = async () => ({ lane: 'a', done: () => void back++ });
+    const all = providers();
+    const g = new Gateway({ providers: { ...all, ollama: { ...all.ollama, lanes: ['a'] } }, tracker: new Tracker({ line: () => {} }), hostedMonthlyCapUsd: 100, renderMode: { ...on, lend } });
+    const r = await g.ask({ caller: 'mcp-ask-qwen', provider: 'ollama', prompt: 'p', now: true });
+    expect([r.text, back]).toEqual(['local', 1]);
+    const none = await gw({ ...on, lend: async () => null } as never).ask({ caller: 'mcp-ask-qwen', provider: 'ollama', prompt: 'p', now: true });
+    expect(none.record.error).toStartWith('deferred:');
+  });
+
   test('with render mode off, the call stays local', async () => {
     expect((await gw({ ...on, active: () => false }).ask({ caller: 'kuma-triage', provider: 'ollama', prompt: 'p' })).text).toBe('local');
   });
