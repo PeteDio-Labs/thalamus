@@ -728,14 +728,15 @@ describe('render mode', () => {
     let t = 1_000_000;
     let holds: string[] = [];
     let up = true;
+    let progress: string | undefined;
     const calls: string[] = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? 'GET'} ${url}`);
       if (!up) throw new Error('down');
-      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'm' }] } : { holds });
+      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'm' }] } : { holds, progress });
     }) as unknown as typeof fetch;
     const cortex = new Cortex(lanes(), { fetchImpl, now: () => t, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
-    return { cortex, calls, tick: (ms: number) => void (t += ms), hold: (h: string[]) => void (holds = h), down: () => void (up = false) };
+    return { cortex, calls, tick: (ms: number) => void (t += ms), hold: (h: string[]) => void (holds = h), down: () => void (up = false), frame: (p: string) => void (progress = p) };
   };
 
   test('holds every card, tells the renderer, and unloads them all', async () => {
@@ -770,5 +771,20 @@ describe('render mode', () => {
     await limit.cortex.renderAll(1);
     limit.tick(60_001);
     expect(limit.cortex.renderingAll()).toBe(false);
+  });
+
+  test('a card that checks in but finishes no frame does not keep the mode on', async () => {
+    const m = make();
+    await m.cortex.renderAll(480);
+    m.hold(['b']);
+    m.frame('job:1');
+    await m.cortex.readHolds();
+    m.tick(RENDER_IDLE_MS);
+    m.frame('job:2');
+    await m.cortex.readHolds();
+    expect(m.cortex.renderingAll()).toBe(true);
+    m.tick(RENDER_IDLE_MS + 1);
+    await m.cortex.readHolds();
+    expect(m.cortex.renderingAll()).toBe(false);
   });
 });

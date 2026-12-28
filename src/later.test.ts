@@ -39,3 +39,18 @@ test('a waiting job survives a restart, and its prompt leaves the file once it h
   expect(second.get(id)).toMatchObject({ status: 'done', text: 'answer' });
   expect((await Bun.file(path).text()).includes('unmistakable-prompt-words')).toBe(false);
 });
+
+test('a failed job waits and runs again, and fails for good after the last wait', async () => {
+  let t = 0;
+  let calls = 0;
+  const q = new LaterQueue({ ask: async () => { calls++; return { ok: false, text: '', record: { result: 'timeout', error: 'no answer' } } as never; }, held: () => false, now: () => t });
+  const id = q.add({ caller: 'x', provider: 'ollama', prompt: 'p' } as never, 'o')!;
+  await Bun.sleep(1);
+  await q.drain();
+  expect([calls, q.get(id)?.status]).toEqual([1, 'waiting']);
+  for (const wait of [60_000, 300_000, 900_000]) {
+    t += wait;
+    await q.drain();
+  }
+  expect([calls, q.get(id)?.status, q.get(id)?.error]).toEqual([4, 'failed', 'no answer']);
+});

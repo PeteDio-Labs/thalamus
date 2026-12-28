@@ -128,13 +128,17 @@ export class Gateway {
     };
 
     if ('error' in applied) return finish('error', { error: applied.error });
-    if (req.provider === 'ollama' && this.o.renderMode?.active()) {
+    // Read twice: on the way in, and again when a call that waited in the queue gets its turn.
+    const turnedAway = (): Promise<AskResult> | AskResult | null => {
+      if (req.provider !== 'ollama' || !this.o.renderMode?.active()) return null;
       // A tool loop or a JSON schema needs the local model, so it waits too. A chat with no tools is one prompt.
-      if (this.o.renderMode.live.has(req.caller) && !req.chat?.tools?.length && !req.jsonSchema && this.o.providers.haiku) {
+      if (this.o.renderMode.live.has(req.caller) && !req.chat?.tools?.length && typeof req.chat?.format !== 'object' && !req.jsonSchema && this.o.providers.haiku) {
         return this.attempt({ ...input, provider: 'haiku', lane: undefined, numCtx: undefined, ...(input.chat ? flatten(input.chat.messages) : {}) }, retry);
       }
       return finish('error', { error: `${DEFERRED} the lab is rendering; run this again after the render` });
-    }
+    };
+    const away = turnedAway();
+    if (away) return away;
     if (req.jsonSchema && req.provider !== 'ollama') return finish('error', { error: 'jsonSchema applies to ollama only' });
     if ((req.lane || req.numCtx) && req.provider !== 'ollama') return finish('error', { error: 'lane and numCtx apply to ollama only' });
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
@@ -149,6 +153,8 @@ export class Gateway {
       return await q.add(req.priority ?? 5, async () => {
         const started = Date.now();
         const queueMs = started - enqueued;
+        const late = turnedAway();
+        if (late) return late;
         // Requests queued before any of them spent anything all passed the first check, so check again at run time.
         if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();

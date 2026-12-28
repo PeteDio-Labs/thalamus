@@ -223,7 +223,7 @@ export async function handleMode(req: Request, llm: Llm): Promise<Response> {
   if (b.mode === "render") {
     if (!(await llm.cortex!.renderAll((b.minutes as number | undefined) ?? 480))) return Response.json({ error: "no renderer is configured (LLM_RENDER_STATUS_URL)" }, { status: 409 });
   } else {
-    if (b.mode === "auto") await llm.cortex!.endRenderAll();
+    await llm.cortex!.endRenderAll();
     llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
   }
   return Response.json(llm.cortex!.status());

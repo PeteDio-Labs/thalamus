@@ -140,6 +140,8 @@ export class Cortex {
   /** Render mode: a person gave every card to the renderer until this time. In memory, so a restart ends it. */
   private allUntil = 0;
   private allBusyAt = 0;
+  private progress: string | undefined;
+  private spareRefused = false;
   private allHeardAt = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
@@ -233,6 +235,9 @@ export class Cortex {
     const t = this.now();
     this.allUntil = t + minutes * 60_000;
     this.allBusyAt = this.allHeardAt = t;
+    // A coding override would keep the coder model on a card the render needs.
+    this.override = null;
+    this.progress = undefined;
     await this.readHolds();
     return true;
   }
@@ -247,7 +252,9 @@ export class Cortex {
   /** The renderer lets a spare card (the one that stays on Qwen) take frames only while this is renewed. */
   private async tellRenderer(minutes: number): Promise<void> {
     if (!this.o.render) return;
-    await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => {});
+    const r = await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
+    // A relay that answers no means the spare card never joins, so the status says it.
+    if (r) this.spareRefused = !r.ok;
   }
 
   /** A chat request ran on this lane, so an away lane needs emptying again. */
@@ -277,10 +284,12 @@ export class Cortex {
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
-      const { holds, away } = (await r.json()) as { holds?: unknown; away?: unknown };
+      const { holds, away, progress } = (await r.json()) as { holds?: unknown; away?: unknown; progress?: unknown };
       if (!Array.isArray(holds)) return;
       this.allHeardAt = this.now();
-      if (holds.length) this.allBusyAt = this.now();
+      // A card that checks in and renders nothing is not busy, so finished frames are what count where the relay says.
+      if (typeof progress === 'string' ? progress !== '' && progress !== this.progress : holds.length) this.allBusyAt = this.now();
+      if (typeof progress === 'string') this.progress = progress;
       this.away = new Set(Array.isArray(away) ? render.lanes.filter((id) => away.includes(id)) : []);
       this.holds = new Set(render.lanes.filter((id) => holds.includes(id) || this.away.has(id)));
       // After an expired hold the lane has served chat again, so it needs emptying again.
@@ -413,6 +422,7 @@ export class Cortex {
       imaging: this.imaging,
       renderHolds: [...this.held()],
       renderAllUntil: this.renderingAll() ? new Date(this.allUntil).toISOString() : null,
+      renderSpareRefused: this.renderingAll() && this.spareRefused,
       away: [...this.held()].filter((id) => this.away.has(id)),
       coderInflight: this.inflight,
       leaseEndsAt: this.leaseUntil > t ? new Date(this.leaseUntil).toISOString() : null,
