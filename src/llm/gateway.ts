@@ -50,6 +50,18 @@ const flatten = (messages: Array<Record<string, unknown>>) => {
   return { chat: undefined, system: text(true), prompt: text(false) };
 };
 
+/** A hosted answer to a `format: "json"` chat: the object alone, or a failed call. */
+const asJson = (r: AskResult): AskResult => {
+  if (!r.ok) return r;
+  const text = r.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+  try {
+    if (typeof JSON.parse(text) === 'object') return { ...r, text };
+  } catch {
+    // Prose. Falls through.
+  }
+  return { ...r, ok: false, text: '', record: { ...r.record, result: 'error', error: 'the hosted answer was not JSON' } };
+};
+
 /** The start of the error on a call that render mode turned away. The caller runs it again after the render. */
 export const DEFERRED = 'deferred:';
 
@@ -133,7 +145,10 @@ export class Gateway {
       if (req.provider !== 'ollama' || !this.o.renderMode?.active()) return null;
       // A tool loop or a JSON schema needs the local model, so it waits too. A chat with no tools is one prompt.
       if (this.o.renderMode.live.has(req.caller) && !req.chat?.tools?.length && typeof req.chat?.format !== 'object' && !req.jsonSchema && this.o.providers.haiku) {
-        return this.attempt({ ...input, provider: 'haiku', lane: undefined, numCtx: undefined, ...(input.chat ? flatten(input.chat.messages) : {}) }, retry);
+        const hosted: LlmRequest = { ...input, provider: 'haiku', lane: undefined, numCtx: undefined, ...(input.chat ? flatten(input.chat.messages) : {}) };
+        if (req.chat?.format !== 'json') return this.attempt(hosted, retry);
+        // The local model enforces `format`. Haiku is asked for it, and anything else counts as a failed call.
+        return this.attempt({ ...hosted, system: `${hosted.system ?? ''}\n\nAnswer with one JSON object and nothing else.` }, retry).then(asJson);
       }
       return finish('error', { error: `${DEFERRED} the lab is rendering; run this again after the render` });
     };

@@ -197,7 +197,11 @@ describe('render mode', () => {
     expect(r.ok).toBe(false);
     expect(r.record.error).toStartWith('deferred:');
     const triage = { messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }], format: 'json' as const };
-    expect((await gw().ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: triage })).text).toBe('hosted');
+    // `format: "json"` holds on Haiku too: prose is a failed call, an object passes.
+    expect((await gw().ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: triage })).record.error).toBe('the hosted answer was not JSON');
+    const json = { ...providers(), haiku: setup(async () => ({ text: '```json\n{"act":false}\n```', tokensIn: 1, tokensOut: 1 })) };
+    const ok = new Gateway({ providers: json, tracker: new Tracker({ log: () => {} } as never), hostedMonthlyCapUsd: 100, renderMode: on });
+    expect((await ok.ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: triage })).text).toBe('{"act":false}');
     const tools = await gw().ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: { ...triage, tools: [{}] } });
     expect(tools.record.error).toStartWith('deferred:');
   });

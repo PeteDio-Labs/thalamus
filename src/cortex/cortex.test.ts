@@ -765,11 +765,15 @@ describe('render mode', () => {
     lost.down();
     lost.tick(RENDER_LOST_MS + 1);
     await lost.cortex.readHolds();
+    expect(lost.cortex.renderingAll()).toBe(true); // the last renewal may have arrived
+    lost.tick(120_000);
+    await lost.cortex.readHolds();
     expect(lost.cortex.renderingAll()).toBe(false);
 
     const limit = make();
     await limit.cortex.renderAll(1);
     limit.tick(60_001);
+    await limit.cortex.readHolds();
     expect(limit.cortex.renderingAll()).toBe(false);
   });
 
@@ -809,5 +813,16 @@ describe('render mode', () => {
     cortex.begin()();
     await cortex.renderAll(60);
     expect(calls.some((b) => b.includes('"c"'))).toBe(true);
+  });
+
+  test('local calls stay deferred until the relay gives the cards back', async () => {
+    const m = make();
+    await m.cortex.renderAll(60);
+    m.down();
+    await m.cortex.endRenderAll();
+    expect(m.cortex.renderingAll()).toBe(true);
+    m.tick(120_000);
+    await m.cortex.readHolds();
+    expect(m.cortex.renderingAll()).toBe(false);
   });
 });

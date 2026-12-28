@@ -142,6 +142,10 @@ export class Cortex {
   private allBusyAt = 0;
   private progress: string | undefined;
   private spareRefused = false;
+  /** The mode is over and the relay has not yet given the cards back. No renewal goes out meanwhile. */
+  private ending = false;
+  /** The latest time the relay may still honor a renewal. */
+  private relayLeaseUntil = 0;
   private allHeardAt = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
@@ -216,8 +220,7 @@ export class Cortex {
 
   /** The lanes a render holds now. Empty once the last good read is too old. */
   held(): Set<string> {
-    // Until the teardown has told the relay, the spare card may still be rendering.
-    if (this.allUntil) return new Set(this.lanes.map((l) => l.id));
+    if (this.renderingAll()) return new Set(this.lanes.map((l) => l.id));
     return this.holdsUntil > this.now() ? this.holds : new Set();
   }
 
@@ -226,8 +229,9 @@ export class Cortex {
     return this.held().has(laneId);
   }
 
+  /** True from the start until the cards are free again, so no local call runs beside the renderer. */
   renderingAll(): boolean {
-    return this.allUntil > this.now();
+    return this.allUntil !== 0;
   }
 
   /** Give every card to the renderer for up to `minutes`. False when no renderer is configured. */
@@ -236,6 +240,7 @@ export class Cortex {
     const t = this.now();
     this.allUntil = t + minutes * 60_000;
     this.allBusyAt = this.allHeardAt = t;
+    this.ending = false;
     // A coding override would keep the coder model on a card the render needs.
     this.override = null;
     this.progress = undefined;
@@ -245,18 +250,24 @@ export class Cortex {
 
   async endRenderAll(): Promise<void> {
     if (!this.allUntil) return;
-    this.allUntil = 1; // over, so no poll renews it, but the cards stay held until the relay has heard
-    await this.tellRenderer(0);
-    if (this.allUntil === 1) this.allUntil = 0; // a new render mode may have started meanwhile
+    this.ending = true;
+    const released = await this.tellRenderer(0);
+    // A new render mode may have started meanwhile. An unheard cancel waits for the last renewal to lapse.
+    if (!this.ending || (!released && this.now() < this.relayLeaseUntil)) return;
+    this.allUntil = 0;
+    this.ending = false;
     this.onSlots?.();
   }
 
   /** The renderer lets a spare card (the one that stays on Qwen) take frames only while this is renewed. */
-  private async tellRenderer(minutes: number): Promise<void> {
-    if (!this.o.render) return;
+  private async tellRenderer(minutes: number): Promise<boolean> {
+    if (!this.o.render) return true;
     const r = await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
     // A relay that answers no means the spare card never joins, so the status says it.
     if (r) this.spareRefused = !r.ok;
+    // No answer may still mean the renewal arrived.
+    if (minutes && (!r || r.ok)) this.relayLeaseUntil = this.now() + minutes * 60_000;
+    return !!r?.ok;
   }
 
   /** A chat request ran on this lane, so an away lane needs emptying again. */
@@ -272,14 +283,14 @@ export class Cortex {
   async readHolds(): Promise<void> {
     await this.pollRenderer();
     // Judged after the read, so a card that started since the last one counts.
-    if (this.allUntil && (!this.renderingAll() || this.now() - this.allHeardAt > RENDER_LOST_MS || this.now() - this.allBusyAt > RENDER_IDLE_MS)) await this.endRenderAll();
+    if (this.allUntil && (this.ending || this.now() >= this.allUntil || this.now() - this.allHeardAt > RENDER_LOST_MS || this.now() - this.allBusyAt > RENDER_IDLE_MS)) await this.endRenderAll();
   }
 
   private async pollRenderer(): Promise<void> {
     const render = this.o.render;
     if (!render) return;
     if (this.renderingAll()) {
-      await this.tellRenderer(2);
+      if (!this.ending && this.now() < this.allUntil) await this.tellRenderer(2);
       // Every chat model goes, with no free card kept back: calls wait or go hosted while this is on.
       await Promise.all(this.lanes.map((l) => this.unloadChat(l).catch(() => false)));
     }
