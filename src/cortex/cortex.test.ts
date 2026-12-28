@@ -4,7 +4,7 @@ import { ConfigError } from "../config";
 import { Gateway, Tracker } from "../llm";
 import { createApp } from "../app";
 import { PriorityQueue } from "../llm/queue";
-import { Cortex, needFor, neverSent, parseLanes, parseRender, type LaneConfig } from "./cortex";
+import { Cortex, needFor, neverSent, parseLanes, RENDER_IDLE_MS, RENDER_LOST_MS, parseRender, type LaneConfig } from "./cortex";
 import { cortexProvider } from "./provider";
 import { parseCoderTokens } from "./openai";
 
@@ -716,5 +716,169 @@ describe("render holds", () => {
     expect(() => parseRender(render.statusUrl, "nope", three)).toThrow(ConfigError);
     expect(() => parseRender(render.statusUrl, "", three)).toThrow(ConfigError);
     expect(() => parseRender(undefined, "laptop", three)).toThrow(ConfigError);
+  });
+});
+
+describe('render mode', () => {
+  const lanes = () => parseLanes(JSON.stringify([
+    { id: 'a', url: 'http://a:1', role: 'floor', models: { short: 'm' } },
+    { id: 'b', url: 'http://b:1', role: 'floor', models: { short: 'm' } },
+  ]));
+  const make = () => {
+    let t = 1_000_000;
+    let holds: string[] = [];
+    let up = true;
+    let progress: string | undefined;
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (!up) throw new Error('down');
+      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'm' }] } : { holds, progress });
+    }) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, now: () => t, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    return { cortex, calls, tick: (ms: number) => void (t += ms), hold: (h: string[]) => void (holds = h), down: () => void (up = false), frame: (p: string) => void (progress = p) };
+  };
+
+  test('holds every card, tells the renderer, and unloads them all', async () => {
+    const { cortex, calls } = make();
+    expect(await cortex.renderAll(60)).toBe(true);
+    expect([...cortex.held()].sort()).toEqual(['a', 'b']);
+    expect(calls).toContain('POST http://r:8530/all?minutes=2');
+    expect(calls).toContain('POST http://a:1/api/generate');
+  });
+
+  test('ends by itself when no card renders, when the renderer is gone, and at its limit', async () => {
+    const idle = make();
+    await idle.cortex.renderAll(480);
+    idle.hold(['b']);
+    idle.tick(RENDER_IDLE_MS);
+    await idle.cortex.readHolds();
+    expect(idle.cortex.renderingAll()).toBe(true);
+    idle.hold([]);
+    idle.tick(RENDER_IDLE_MS + 1);
+    await idle.cortex.readHolds();
+    expect(idle.cortex.renderingAll()).toBe(false);
+    expect(idle.calls).toContain('POST http://r:8530/all?minutes=0');
+
+    const lost = make();
+    await lost.cortex.renderAll(480);
+    lost.down();
+    lost.tick(RENDER_LOST_MS + 1);
+    await lost.cortex.readHolds();
+    expect(lost.cortex.renderingAll()).toBe(true); // the last renewal may have arrived
+    lost.tick(120_000);
+    await lost.cortex.readHolds();
+    expect(lost.cortex.renderingAll()).toBe(false);
+
+    const limit = make();
+    await limit.cortex.renderAll(1);
+    limit.tick(60_001);
+    await limit.cortex.readHolds();
+    expect(limit.cortex.renderingAll()).toBe(false);
+  });
+
+  test('a card that checks in but finishes no frame does not keep the mode on', async () => {
+    const m = make();
+    await m.cortex.renderAll(480);
+    m.hold(['b']);
+    m.frame('job:1');
+    await m.cortex.readHolds();
+    m.tick(RENDER_IDLE_MS);
+    m.frame('job:2');
+    await m.cortex.readHolds();
+    expect(m.cortex.renderingAll()).toBe(true);
+    m.tick(RENDER_IDLE_MS + 1);
+    await m.cortex.readHolds();
+    expect(m.cortex.renderingAll()).toBe(false);
+  });
+
+  test('the limit tells the renderer before the spare card goes back', async () => {
+    const m = make();
+    await m.cortex.renderAll(1);
+    m.tick(60_001);
+    expect([...m.cortex.held()].sort()).toEqual(['a', 'b']);
+    await m.cortex.readHolds();
+    expect(m.calls).toContain('POST http://r:8530/all?minutes=0');
+    expect([...m.cortex.held()]).toEqual([]);
+  });
+
+  test('a coder that just finished does not keep its model on a card', async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/generate')) calls.push(String(init?.body));
+      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'c' }] } : { holds: [] });
+    }) as unknown as typeof fetch;
+    const lanes = parseLanes(JSON.stringify([{ id: 'a', url: 'http://a:1', role: 'floor', models: { short: 'm', coder: 'c' } }]));
+    const cortex = new Cortex(lanes, { fetchImpl, render: { statusUrl: 'http://r:8530/holds', lanes: [] } });
+    cortex.begin()();
+    await cortex.renderAll(60);
+    expect(calls.some((b) => b.includes('"c"'))).toBe(true);
+  });
+
+  test('local calls stay deferred until the relay gives the cards back', async () => {
+    const m = make();
+    await m.cortex.renderAll(60);
+    m.down();
+    await m.cortex.endRenderAll();
+    expect(m.cortex.renderingAll()).toBe(true);
+    m.tick(120_000);
+    await m.cortex.readHolds();
+    expect(m.cortex.renderingAll()).toBe(false);
+  });
+
+  test('a renewal already on its way cannot outlive the cancel', async () => {
+    const sent: string[] = [];
+    let release = () => {};
+    let slow = false;
+    const fetchImpl = (async (url: string) => {
+      if (url.includes('/all?')) {
+        if (slow && url.endsWith('=2')) await new Promise<void>((r) => (release = r));
+        sent.push(url.slice(url.indexOf('minutes=')));
+      }
+      return Response.json({ holds: [], models: [] });
+    }) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    await cortex.renderAll(60);
+    slow = true;
+    const poll = cortex.readHolds();
+    await Bun.sleep(1);
+    const off = cortex.endRenderAll();
+    release();
+    await Promise.all([poll, off]);
+    expect(sent.at(-1)).toBe('minutes=0');
+    expect(cortex.renderingAll()).toBe(false);
+  });
+
+  test('after a restart, local work waits until the relay has let go', async () => {
+    const down = make();
+    down.down();
+    const stop = down.cortex.start();
+    await Bun.sleep(1);
+    expect(down.cortex.renderingAll()).toBe(true);
+    down.tick(120_000);
+    await down.cortex.readHolds();
+    expect(down.cortex.renderingAll()).toBe(false);
+    stop();
+
+    const up = make();
+    const stopUp = up.cortex.start();
+    await Bun.sleep(1);
+    expect(up.cortex.renderingAll()).toBe(false);
+    expect(up.calls).toContain('POST http://r:8530/all?minutes=0');
+    stopUp();
+  });
+
+  test('a cancel the relay answers with an error waits for the last renewal to lapse', async () => {
+    let t = 1_000_000;
+    let broken = false;
+    const fetchImpl = (async (url: string) => (broken && url.includes('/all?') ? new Response('no', { status: 500 }) : Response.json({ holds: [], models: [] }))) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, now: () => t, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    await cortex.renderAll(60);
+    broken = true;
+    await cortex.endRenderAll();
+    expect(cortex.renderingAll()).toBe(true);
+    t += 120_000;
+    await cortex.readHolds();
+    expect(cortex.renderingAll()).toBe(false);
   });
 });

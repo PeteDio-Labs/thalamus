@@ -40,7 +40,28 @@ export interface GatewayOptions {
   /** Monthly cap in USD across every hosted lane. A call is refused once recorded spend reaches it. */
   hostedMonthlyCapUsd: number;
   now?: () => Date;
+  /** Render mode: while `active`, a local call from a `live` caller goes to Haiku and every other one is deferred. */
+  renderMode?: { active: () => boolean; live: ReadonlySet<string> };
 }
+
+/** A chat's messages as the system and prompt that a hosted call takes. */
+const flatten = (messages: Array<Record<string, unknown>>) => {
+  const text = (system: boolean) => messages.filter((m) => (m.role === 'system') === system).map((m) => String(m.content ?? '')).join('\n\n');
+  return { chat: undefined, system: text(true), prompt: text(false) };
+};
+
+/** The JSON object in a hosted answer, with any code fence removed. Null when there is none. */
+const jsonObject = (answer: string): string | null => {
+  const text = answer.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+  try {
+    return typeof JSON.parse(text) === 'object' ? text : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The start of the error on a call that render mode turned away. The caller runs it again after the render. */
+export const DEFERRED = 'deferred:';
 
 export interface AskResult {
   ok: boolean;
@@ -117,6 +138,20 @@ export class Gateway {
     };
 
     if ('error' in applied) return finish('error', { error: applied.error });
+    // Read twice: on the way in, and again when a call that waited in the queue gets its turn.
+    const turnedAway = (): Promise<AskResult> | AskResult | null => {
+      if (req.provider !== 'ollama' || !this.o.renderMode?.active()) return null;
+      // A tool loop or a JSON schema needs the local model, so it waits too. A chat with no tools is one prompt.
+      if (this.o.renderMode.live.has(req.caller) && !req.chat?.tools?.length && typeof req.chat?.format !== 'object' && !req.jsonSchema && this.o.providers.haiku) {
+        const hosted: LlmRequest = { ...input, provider: 'haiku', lane: undefined, numCtx: undefined, ...(input.chat ? flatten(input.chat.messages) : {}) };
+        if (req.chat?.format !== 'json') return this.attempt(hosted, retry);
+        // The local model enforces `format`. Haiku is asked for it, and anything else counts as a failed call.
+        return this.attempt({ ...hosted, jsonOnly: true, system: `${hosted.system ?? ''}\n\nAnswer with one JSON object and nothing else.` }, retry);
+      }
+      return finish('error', { error: `${DEFERRED} the lab is rendering; run this again after the render` });
+    };
+    const away = turnedAway();
+    if (away) return away;
     if (req.jsonSchema && req.provider !== 'ollama') return finish('error', { error: 'jsonSchema applies to ollama only' });
     if ((req.lane || req.numCtx) && req.provider !== 'ollama') return finish('error', { error: 'lane and numCtx apply to ollama only' });
     if (req.chat && req.provider !== 'ollama') return finish('error', { error: 'chat requests run on ollama only' });
@@ -131,6 +166,8 @@ export class Gateway {
       return await q.add(req.priority ?? 5, async () => {
         const started = Date.now();
         const queueMs = started - enqueued;
+        const late = turnedAway();
+        if (late) return late;
         // Requests queued before any of them spent anything all passed the first check, so check again at run time.
         if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();
@@ -140,7 +177,10 @@ export class Gateway {
           const cacheRead = r.cacheReadTokens ?? 0;
           const cacheWrite = r.cacheWriteTokens ?? 0;
           const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
-          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(r.lane ? { lane: r.lane } : {}), ...(r.hops ? { hops: r.hops } : {}), ...(r.model ? { model: r.model } : {}), ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, r.text, { message: r.message, doneReason: r.doneReason });
+          const text = req.jsonOnly ? jsonObject(r.text) : r.text;
+          // The tokens are billed either way, so the failed record keeps them.
+          if (text === null) return finish('error', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, costUsd: cost, queueMs, latencyMs: Date.now() - started, error: 'the hosted answer was not JSON' });
+          return finish('ok', { tokensIn: r.tokensIn, tokensOut: r.tokensOut, ...(r.lane ? { lane: r.lane } : {}), ...(r.hops ? { hops: r.hops } : {}), ...(r.model ? { model: r.model } : {}), ...(cacheRead || cacheWrite ? { cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite } : {}), costUsd: cost, queueMs, latencyMs: Date.now() - started }, text, { message: r.message, doneReason: r.doneReason });
         } catch (e) {
           const timedOut = ac.signal.aborted;
           // A timed-out hosted call may still bill what it generated, so charge the worst case: the prompt and the full output budget.

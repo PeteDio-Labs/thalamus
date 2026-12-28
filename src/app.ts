@@ -2,7 +2,7 @@ import { AuthError, type Verifier } from "./auth";
 import { HOSTED } from "./llm/types";
 import { DISABLED, type EmitterStats } from "./llm/emitter";
 import { JOB_CLASSES } from "./jobs";
-import { handleAsk, handleBatch, handleChat, handleCortexStatus, handleMode, handleRecord, handleUsage, type Llm } from "./routes";
+import { handleAsk, handleBatch, handleChat, handleCortexStatus, handleMode, handleQueue, handleRecord, handleUsage, type Llm } from "./routes";
 import { handleCompletions } from "./cortex/openai";
 import { handleDoor, type Doors } from "./doors";
 
@@ -65,6 +65,7 @@ export function createApp({ verifier, checks = {}, info = {}, llm, doors, propos
 
     // Service callers (pete-bot, the explainer) cannot present an Access JWT, so /v1/ask has its own bearer.
     if (llm && pathname === "/v1/ask" && req.method === "POST") return handleAsk(req, llm);
+    if (llm && req.method === "GET" && (pathname === "/v1/queue" || pathname.startsWith("/v1/queue/"))) return handleQueue(req, llm, pathname.slice("/v1/queue/".length) || undefined);
 
     if (proposals && pathname === "/v1/proposals" && req.method === "POST") return proposals(req, liftIdle);
 

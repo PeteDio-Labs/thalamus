@@ -185,3 +185,32 @@ describe('restoreSpend edge cases', () => {
     expect(await mkT(5000).restoreSpend(now)).toMatchObject({ ok: false, error: expect.stringContaining('undercounted') });
   });
 });
+
+describe('render mode', () => {
+  const providers = () => ({ ollama: setup(async () => ({ text: 'local', tokensIn: 1, tokensOut: 1 })), haiku: setup(async () => ({ text: 'hosted', tokensIn: 1, tokensOut: 1 })) });
+  const on = { active: () => true, live: new Set(['kuma-triage']) };
+  const gw = (renderMode = on) => new Gateway({ providers: providers(), tracker: new Tracker({ line: () => {} }), hostedMonthlyCapUsd: 100, renderMode });
+
+  test('a live caller goes to Haiku, and every other local call is deferred', async () => {
+    expect((await gw().ask({ caller: 'kuma-triage', provider: 'ollama', prompt: 'p' })).text).toBe('hosted');
+    const r = await gw().ask({ caller: 'desk-review', provider: 'ollama', prompt: 'p' });
+    expect(r.ok).toBe(false);
+    expect(r.record.error).toStartWith('deferred:');
+    const triage = { messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }], format: 'json' as const };
+    // `format: "json"` holds on Haiku too: prose is a failed call, an object passes.
+    expect((await gw().ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: triage })).record.error).toBe('the hosted answer was not JSON');
+    const lines: string[] = [];
+    await new Gateway({ providers: providers(), tracker: new Tracker({ line: (l: string) => lines.push(l) }), hostedMonthlyCapUsd: 100, renderMode: on }).ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: triage });
+    expect(lines.filter((l) => l.includes('"result":"error"')).length).toBe(1);
+    expect(lines.filter((l) => l.includes('"result":"ok"'))).toEqual([]);
+    const json = { ...providers(), haiku: setup(async () => ({ text: '```json\n{"act":false}\n```', tokensIn: 1, tokensOut: 1 })) };
+    const ok = new Gateway({ providers: json, tracker: new Tracker({ line: () => {} }), hostedMonthlyCapUsd: 100, renderMode: on });
+    expect((await ok.ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: triage })).text).toBe('{"act":false}');
+    const tools = await gw().ask({ caller: 'kuma-triage', provider: 'ollama', prompt: '', chat: { ...triage, tools: [{}] } });
+    expect(tools.record.error).toStartWith('deferred:');
+  });
+
+  test('with render mode off, the call stays local', async () => {
+    expect((await gw({ ...on, active: () => false }).ask({ caller: 'kuma-triage', provider: 'ollama', prompt: 'p' })).text).toBe('local');
+  });
+});

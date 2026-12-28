@@ -24,7 +24,7 @@ try {
     globalThis.fetch = laneFetch(laneAuth, globalThis.fetch);
     console.log(`lane auth: a bearer for ${[...laneAuth.keys()].join(", ")}`);
   }
-  const { gateway, tracker, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start } = await getLlm();
+  const { gateway, later, tracker, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start } = await getLlm();
   // Read this month's hosted spend back from Loki before serving, so a restart does not reset the cap.
   // Every retry reads up to the same moment, so a call this process records is never added twice.
   const startedAt = new Date();
@@ -50,6 +50,7 @@ try {
     capUsd,
     links: () => links.last,
     cortex,
+    later,
     coderAuth,
   };
   if (!llm.askToken && callers.entries.length === 0) console.warn("No LLM_CALLER_TOKENS and no LLM_ASK_TOKEN: POST /v1/ask and /v1/chat refuse every request");

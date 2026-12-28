@@ -125,7 +125,7 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 | Route | Auth | Use |
 |---|---|---|
 | `POST /v1/chat/completions` | bearer from `LLM_CODER_TOKENS` | OpenAI-shaped, with streaming and tool calls, for Qwen Code and similar CLIs. The lane's own OpenAI endpoint serves it. The caller cannot pick the model or lane. The body is capped at 2 MB, with two requests in flight. Each call writes one audit record with its lane, model and tokens. |
-| `POST /v1/mode` | bearer `LLM_ASK_TOKEN` | Force `coding` or `normal` for 1 to 480 minutes, or send `auto`. |
+| `POST /v1/mode` | bearer `LLM_ASK_TOKEN` | Force `coding` or `normal` for 1 to 480 minutes, start `render` mode, or send `auto`. |
 | `GET /v1/cortex` | same bearers as `/v1/ask` | The same status body as `/api/llm/cortex`, for a service caller such as the lab MCP (`PET-1077`). |
 | `GET /api/llm/cortex` | Access JWT | Mode, lease end, override, and each lane's health. |
 
@@ -134,6 +134,20 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 | `LLM_CORTEX_LANES` | unset (Cortex off) | A JSON array of lanes: `{"id":"laptop","url":"http://192.168.50.182:11434","role":"boost","models":{"short":"qwen3-gpu:14b","long":"qwen3:8b","coder":"qwen2.5-coder:14b"}}`. It needs a `floor` lane with a `short` model. A malformed list stops startup. |
 | `LLM_CODER_TOKENS` | none | `name=token,name2=token2`. A token is at least 24 characters. With none set, the coder route refuses every request. It needs `LLM_CORTEX_LANES`. |
 | `LLM_CODING_IDLE_MS` | `600000` | How long the lease stays open after the last coder request. |
+
+#### Render mode (PET-1383)
+
+`{"mode": "render", "minutes": 480}` gives every card to the renderer. Cortex holds all lanes, unloads their chat models, and tells the renderer with `POST /all?minutes=2`, which it renews every 15 s.
+
+- A local call from a caller in `LLM_RENDER_LIVE_CALLERS` (default `kuma-triage`) goes to Haiku. A tool loop or a JSON schema cannot.
+- Every other local call, and the coder route, answers 503 with `deferred:`, and its caller runs it again after the render. A caller that sends `later: true` is queued in place of that.
+- Embeddings and speech to text run as usual.
+- The mode ends after its minutes, after 15 minutes with no frame finished, after 5 minutes with no answer from the renderer, or on `auto`.
+- Local calls stay deferred until the renderer takes the cancel, or its last two-minute renewal lapses. A restarted gateway cancels first, for the same reason.
+
+#### Jobs for later (PET-1383)
+
+`POST /v1/ask` with `"later": true` answers 202 with a job `id` at once. The jobs run one at a time at the lowest priority, after render mode ends. `GET /v1/queue` lists every job without its prompt or answer. `GET /v1/queue/<id>` gives the answer to the token that queued it. `LLM_QUEUE_DB` names the SQLite file, and with it unset the queue is in memory. A prompt is deleted when its job has run, and the answer a day later. A tool loop or a coding session cannot be queued.
 
 #### Render holds (PET-1383)
 

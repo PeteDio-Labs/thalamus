@@ -70,6 +70,11 @@ export interface RenderConfig {
 /** A hold ends this long after the last good read, so a renderer that vanishes gives its cards back. */
 const HOLD_TTL_MS = 60_000;
 
+/** Render mode (PET-1383 follow-up) ends itself after this long with no card rendering. */
+export const RENDER_IDLE_MS = 15 * 60_000;
+/** And after this long with no answer from the renderer. */
+export const RENDER_LOST_MS = 5 * 60_000;
+
 /** Parse LLM_RENDER_STATUS_URL and LLM_RENDER_LANES. Both unset is off. One alone, or lanes that would leave Qwen no card, stops startup. */
 export function parseRender(url: string | undefined, raw: string | undefined, lanes: LaneConfig[]): RenderConfig | undefined {
   const statusUrl = url?.trim() ?? '';
@@ -132,6 +137,18 @@ export class Cortex {
   /** The away lanes already emptied. A skipped or failed unload stays out, so the next read tries again. */
   private emptied = new Set<string>();
   private holdsUntil = 0;
+  /** Render mode: a person gave every card to the renderer until this time. In memory, so a restart ends it. */
+  private allUntil = 0;
+  private allBusyAt = 0;
+  private progress: string | undefined;
+  private spareRefused = false;
+  /** The mode is over and the relay has not yet given the cards back. No renewal goes out meanwhile. */
+  private ending = false;
+  /** The latest time the relay may still honor a renewal. */
+  private relayLeaseUntil = 0;
+  /** Renewals and cancels reach the relay one at a time, in the order they were asked for. */
+  private telling: Promise<unknown> = Promise.resolve();
+  private allHeardAt = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
   private override: { mode: Mode; until: number } | null = null;
@@ -205,12 +222,60 @@ export class Cortex {
 
   /** The lanes a render holds now. Empty once the last good read is too old. */
   held(): Set<string> {
+    if (this.renderingAll()) return new Set(this.lanes.map((l) => l.id));
     return this.holdsUntil > this.now() ? this.holds : new Set();
   }
 
   /** True when a request pinned to this lane must be refused because a render holds its card. */
   rendering(laneId: string): boolean {
     return this.held().has(laneId);
+  }
+
+  /** True from the start until the cards are free again, so no local call runs beside the renderer. */
+  renderingAll(): boolean {
+    return this.allUntil !== 0;
+  }
+
+  /** Give every card to the renderer for up to `minutes`. False when no renderer is configured. */
+  async renderAll(minutes: number): Promise<boolean> {
+    if (!this.o.render) return false;
+    const t = this.now();
+    this.allUntil = t + minutes * 60_000;
+    this.allBusyAt = this.allHeardAt = t;
+    this.ending = false;
+    // A coding override would keep the coder model on a card the render needs.
+    this.override = null;
+    this.progress = undefined;
+    await this.readHolds();
+    return true;
+  }
+
+  async endRenderAll(): Promise<void> {
+    if (!this.allUntil) return;
+    this.ending = true;
+    const answer = await this.tellRenderer(0);
+    // A new render mode may have started meanwhile. A cancel the relay did not take waits for the last renewal to lapse.
+    if (!this.ending || (answer !== 'ok' && this.now() < this.relayLeaseUntil)) return;
+    this.allUntil = 0;
+    this.ending = false;
+    this.onSlots?.();
+  }
+
+  /** The renderer lets a spare card (the one that stays on Qwen) take frames only while this is renewed. */
+  private tellRenderer(minutes: number): Promise<'ok' | 'refused' | 'none'> {
+    const send = async () => {
+      // A renewal that waited behind a cancel is out of date.
+      if (!this.o.render || (minutes && (this.ending || !this.allUntil))) return 'ok' as const;
+      const r = await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
+      // A relay that answers no means the spare card never joins, so the status says it.
+      if (r) this.spareRefused = !r.ok;
+      // No answer may still mean the renewal arrived.
+      if (minutes && (!r || r.ok)) this.relayLeaseUntil = this.now() + minutes * 60_000;
+      return !r ? ('none' as const) : r.ok ? ('ok' as const) : ('refused' as const);
+    };
+    const sent = this.telling.then(send, send);
+    this.telling = sent;
+    return sent;
   }
 
   /** A chat request ran on this lane, so an away lane needs emptying again. */
@@ -224,13 +289,28 @@ export class Cortex {
    * A failed read changes nothing, and the last holds expire on their own.
    */
   async readHolds(): Promise<void> {
+    await this.pollRenderer();
+    // Judged after the read, so a card that started since the last one counts.
+    if (this.allUntil && (this.ending || this.now() >= this.allUntil || this.now() - this.allHeardAt > RENDER_LOST_MS || this.now() - this.allBusyAt > RENDER_IDLE_MS)) await this.endRenderAll();
+  }
+
+  private async pollRenderer(): Promise<void> {
     const render = this.o.render;
     if (!render) return;
+    if (this.renderingAll()) {
+      if (!this.ending && this.now() < this.allUntil) await this.tellRenderer(2);
+      // Every chat model goes, with no free card kept back: calls wait or go hosted while this is on.
+      await Promise.all(this.lanes.map((l) => this.unloadChat(l).catch(() => false)));
+    }
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return;
-      const { holds, away } = (await r.json()) as { holds?: unknown; away?: unknown };
+      const { holds, away, progress } = (await r.json()) as { holds?: unknown; away?: unknown; progress?: unknown };
       if (!Array.isArray(holds)) return;
+      this.allHeardAt = this.now();
+      // A card that checks in and renders nothing is not busy, so finished frames are what count where the relay says.
+      if (typeof progress === 'string' ? progress !== '' && progress !== this.progress : holds.length) this.allBusyAt = this.now();
+      if (typeof progress === 'string') this.progress = progress;
       this.away = new Set(Array.isArray(away) ? render.lanes.filter((id) => away.includes(id)) : []);
       this.holds = new Set(render.lanes.filter((id) => holds.includes(id) || this.away.has(id)));
       // After an expired hold the lane has served chat again, so it needs emptying again.
@@ -264,7 +344,7 @@ export class Cortex {
       for (const m of models) {
         // Read after the await: a coder request wins over a render, so the coder stays while one runs (a forced
         // `normal` does not end it) or its lease is open.
-        const coding = this.inflight > 0 || this.mode() === 'coding';
+        const coding = this.inflight > 0 || (!this.renderingAll() && this.mode() === 'coding'); // render mode ends an idle lease
         const chat = [lane.models.short, lane.models.long, coding ? undefined : lane.models.coder];
         if (typeof m.name !== 'string' || !chat.includes(m.name)) continue;
         const r = await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });
@@ -351,6 +431,13 @@ export class Cortex {
   start(): () => void {
     const every = this.o.probeMs ?? 15_000;
     const holds = () => this.readHolds().then(() => this.onSlots?.());
+    // A restart forgets a render mode the relay may still honor. Local work waits until the relay has let go.
+    if (this.o.render) {
+      this.allUntil = 1;
+      this.ending = true;
+      this.relayLeaseUntil = this.now() + 2 * 60_000;
+      void this.endRenderAll();
+    }
     void this.probe().then(holds);
     const t = setInterval(() => void this.probe().then(() => this.tick()).then(holds), every);
     return () => clearInterval(t);
@@ -362,6 +449,8 @@ export class Cortex {
       mode: this.mode(),
       imaging: this.imaging,
       renderHolds: [...this.held()],
+      renderAllUntil: this.renderingAll() && !this.ending ? new Date(this.allUntil).toISOString() : null,
+      renderSpareRefused: this.renderingAll() && this.spareRefused,
       away: [...this.held()].filter((id) => this.away.has(id)),
       coderInflight: this.inflight,
       leaseEndsAt: this.leaseUntil > t ? new Date(this.leaseUntil).toISOString() : null,

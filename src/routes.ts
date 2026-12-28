@@ -1,3 +1,6 @@
+import { DEFERRED } from "./llm/gateway";
+import type { LaterQueue } from "./later";
+import type { LlmRequest } from "./llm/types";
 import { identify, mayClaim, type CallerAuth, type Identity } from "./callers";
 import { traceFrom, traceHeaders } from "./trace";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
@@ -18,6 +21,8 @@ export interface Llm {
   /** Counts the requests that used `askToken`. */
   sharedUse?: SharedUse;
   capUsd: number;
+  /** Jobs left for later. */
+  later?: LaterQueue;
   /** The hosted batch lane, present when the hosted lanes are on. */
   batcher?: Batcher;
   /** The latest link report, or null before the first probe. */
@@ -27,7 +32,7 @@ export interface Llm {
   coderAuth?: CoderAuth;
 }
 
-const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema"]);
+const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema", "later"]);
 const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /**
@@ -92,7 +97,9 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
   const bad = jobFields(b, true);
   if (bad) return bad;
-  const r = await llm.gateway.ask({
+  if (b.later !== undefined && typeof b.later !== "boolean") return Response.json({ error: "later must be true or false" }, { status: 400 });
+  if (b.later && (b.provider !== "ollama" || !llm.later)) return Response.json({ error: "later applies to ollama only" }, { status: 400 });
+  const call: LlmRequest = {
     caller: who.caller,
     provider: b.provider,
     job: b.job as string | undefined,
@@ -106,8 +113,14 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
     traceId: traceFrom(req),
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
-  });
-  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : r.record.result === "budget_blocked" ? 429 : 502, headers: traceHeaders(r.record.traceId) });
+  };
+  if (b.later) {
+    const jobId = llm.later!.add(call, ownerOf(id));
+    return jobId ? Response.json({ ok: true, queued: true, id: jobId }, { status: 202 }) : Response.json({ error: "the queue is full" }, { status: 429 });
+  }
+  const r = await llm.gateway.ask(call);
+  const deferred = !r.ok && r.record.error?.startsWith(DEFERRED);
+  return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : deferred ? 503 : r.record.result === "budget_blocked" ? 429 : 502, headers: { ...traceHeaders(r.record.traceId), ...(deferred ? { "retry-after": "600" } : {}) } });
 }
 
 const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent"]);
@@ -160,9 +173,10 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
     chat: { messages: b.messages as Array<Record<string, unknown>>, tools: b.tools as Array<Record<string, unknown>> | undefined, format: b.format as "json" | Record<string, unknown> | undefined, numCtx: b.numCtx as number | undefined },
   });
   const m = r.message as { tool_calls?: unknown } | undefined;
+  const deferred = !r.ok && r.record.error?.startsWith(DEFERRED);
   return Response.json(
     { ok: r.ok, text: r.text, toolCalls: m?.tool_calls ?? [], doneReason: r.doneReason ?? null, tokensIn: r.record.tokensIn, tokensOut: r.record.tokensOut, record: r.record },
-    { status: r.ok ? 200 : 502, headers: traceHeaders(r.record.traceId) },
+    { status: r.ok ? 200 : deferred ? 503 : 502, headers: { ...traceHeaders(r.record.traceId), ...(deferred ? { "retry-after": "600" } : {}) } },
   );
 }
 
@@ -172,6 +186,23 @@ export function handleCortexStatus(req: Request, llm: Llm): Response {
   if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
   noteShared(llm, id, "/v1/cortex");
   return Response.json(llm.cortex!.status());
+}
+
+/** Who queued a job. Tagged, so no caller's name can match the legacy token. */
+const ownerOf = (id: Identity): string => (id.kind === "legacy" ? "legacy" : `caller:${id.caller}`);
+
+/** GET /v1/queue lists the jobs left for later, without prompts or answers. GET /v1/queue/<id> gives its owner the answer. */
+export function handleQueue(req: Request, llm: Llm, jobId?: string): Response {
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  noteShared(llm, id, "/v1/queue");
+  if (!jobId) return Response.json({ jobs: llm.later?.list() ?? [] });
+  const job = llm.later?.get(jobId);
+  if (!job) return Response.json({ error: "no such job: it ran more than a day ago, or the gateway restarted" }, { status: 404 });
+  if (job.owner !== ownerOf(id)) return Response.json({ error: "another caller queued this job" }, { status: 403 });
+  const rest: Partial<typeof job> = { ...job };
+  delete rest.owner;
+  return Response.json(rest);
 }
 
 /** POST /v1/mode. Force the pool into `coding` or `normal` for 1-480 minutes, or hand it back with `auto`. Same bearer as /v1/ask. */
@@ -187,9 +218,14 @@ export async function handleMode(req: Request, llm: Llm): Promise<Response> {
   }
   const unknown = Object.keys(b ?? {}).filter((k) => k !== "mode" && k !== "minutes");
   if (!b || typeof b !== "object" || Array.isArray(b) || unknown.length) return Response.json({ error: unknown.length ? `unknown field: ${unknown[0]}` : "body must be an object" }, { status: 400 });
-  if (b.mode !== "coding" && b.mode !== "normal" && b.mode !== "auto") return Response.json({ error: "mode must be coding, normal or auto" }, { status: 400 });
+  if (b.mode !== "coding" && b.mode !== "normal" && b.mode !== "render" && b.mode !== "auto") return Response.json({ error: "mode must be coding, normal, render or auto" }, { status: 400 });
   if (b.minutes !== undefined && !(Number.isInteger(b.minutes) && (b.minutes as number) >= 1 && (b.minutes as number) <= 480)) return Response.json({ error: "minutes must be 1-480" }, { status: 400 });
-  llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
+  if (b.mode === "render") {
+    if (!(await llm.cortex!.renderAll((b.minutes as number | undefined) ?? 480))) return Response.json({ error: "no renderer is configured (LLM_RENDER_STATUS_URL)" }, { status: 409 });
+  } else {
+    await llm.cortex!.endRenderAll();
+    llm.cortex!.setOverride(b.mode as Override, b.minutes as number | undefined);
+  }
   return Response.json(llm.cortex!.status());
 }
 
