@@ -1,4 +1,6 @@
 import { DEFERRED } from "./llm/gateway";
+import type { LaterQueue } from "./later";
+import type { LlmRequest } from "./llm/types";
 import { identify, mayClaim, type CallerAuth, type Identity } from "./callers";
 import { traceFrom, traceHeaders } from "./trace";
 import type { Batcher, Gateway, LinkStatus, Tracker } from "./llm";
@@ -19,6 +21,8 @@ export interface Llm {
   /** Counts the requests that used `askToken`. */
   sharedUse?: SharedUse;
   capUsd: number;
+  /** Jobs left for later. */
+  later?: LaterQueue;
   /** The hosted batch lane, present when the hosted lanes are on. */
   batcher?: Batcher;
   /** The latest link report, or null before the first probe. */
@@ -28,7 +32,7 @@ export interface Llm {
   coderAuth?: CoderAuth;
 }
 
-const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema"]);
+const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema", "later"]);
 const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /**
@@ -93,7 +97,9 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   if (!num(b.numCtx, 2048, 32768)) return Response.json({ error: "numCtx must be 2048-32768" }, { status: 400 });
   const bad = jobFields(b, true);
   if (bad) return bad;
-  const r = await llm.gateway.ask({
+  if (b.later !== undefined && typeof b.later !== "boolean") return Response.json({ error: "later must be true or false" }, { status: 400 });
+  if (b.later && (b.provider !== "ollama" || !llm.later)) return Response.json({ error: "later applies to ollama only" }, { status: 400 });
+  const call: LlmRequest = {
     caller: who.caller,
     provider: b.provider,
     job: b.job as string | undefined,
@@ -107,7 +113,12 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
     traceId: traceFrom(req),
     priority: b.priority as number | undefined,
     maxTokens: b.maxTokens as number | undefined,
-  });
+  };
+  if (b.later) {
+    const jobId = llm.later!.add(call, ownerOf(id));
+    return jobId ? Response.json({ ok: true, queued: true, id: jobId }, { status: 202 }) : Response.json({ error: "the queue is full" }, { status: 429 });
+  }
+  const r = await llm.gateway.ask(call);
   const deferred = !r.ok && r.record.error?.startsWith(DEFERRED);
   return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : deferred ? 503 : r.record.result === "budget_blocked" ? 429 : 502, headers: { ...traceHeaders(r.record.traceId), ...(deferred ? { "retry-after": "600" } : {}) } });
 }
@@ -175,6 +186,23 @@ export function handleCortexStatus(req: Request, llm: Llm): Response {
   if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
   noteShared(llm, id, "/v1/cortex");
   return Response.json(llm.cortex!.status());
+}
+
+/** Who queued a job: the token's caller, or "shared" for the legacy token. */
+const ownerOf = (id: Identity): string => (id.kind === "legacy" ? "shared" : id.caller);
+
+/** GET /v1/queue lists the jobs left for later, without prompts or answers. GET /v1/queue/<id> gives its owner the answer. */
+export function handleQueue(req: Request, llm: Llm, jobId?: string): Response {
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  noteShared(llm, id, "/v1/queue");
+  if (!jobId) return Response.json({ jobs: llm.later?.list() ?? [] });
+  const job = llm.later?.get(jobId);
+  if (!job) return Response.json({ error: "no such job: it ran more than a day ago, or the gateway restarted" }, { status: 404 });
+  if (job.owner !== ownerOf(id)) return Response.json({ error: "another caller queued this job" }, { status: 403 });
+  const rest: Partial<typeof job> = { ...job };
+  delete rest.owner;
+  return Response.json(rest);
 }
 
 /** POST /v1/mode. Force the pool into `coding` or `normal` for 1-480 minutes, or hand it back with `auto`. Same bearer as /v1/ask. */

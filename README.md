@@ -140,9 +140,13 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 `{"mode": "render", "minutes": 480}` gives every card to the renderer. Cortex holds all lanes, unloads their chat models, and tells the renderer with `POST /all?minutes=2`, which it renews every 15 s.
 
 - A local call from a caller in `LLM_RENDER_LIVE_CALLERS` (default `kuma-triage`) goes to Haiku. A tool loop or a JSON schema cannot.
-- Every other local call, and the coder route, answers 503 with `deferred:`. The gateway keeps no copy of the call, so the caller runs it again after the render.
+- Every other local call, and the coder route, answers 503 with `deferred:`, and its caller runs it again after the render. A caller that sends `later: true` is queued in place of that.
 - Embeddings and speech to text run as usual.
 - The mode ends after its minutes, after 15 minutes with no card rendering, after 5 minutes with no answer from the renderer, on `auto`, or when the gateway restarts.
+
+#### Jobs for later (PET-1383)
+
+`POST /v1/ask` with `"later": true` answers 202 with a job `id` at once. The jobs run one at a time at the lowest priority, after render mode ends. `GET /v1/queue` lists every job without its prompt or answer. `GET /v1/queue/<id>` gives the answer to the token that queued it. `LLM_QUEUE_DB` names the SQLite file, and with it unset the queue is in memory. A prompt is deleted when its job has run, and the answer a day later. A tool loop or a coding session cannot be queued.
 
 #### Render holds (PET-1383)
 

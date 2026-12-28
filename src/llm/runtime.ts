@@ -13,6 +13,7 @@ import { LinkMonitor } from './links';
 import { OllamaPool, parseLanes } from './pool';
 import { emitterFromEnv, type Emitter } from './emitter';
 import { ConfigError } from '../config';
+import { LaterQueue } from '../later';
 import { Cortex, parseLanes as parseCortexLanes, parseRender } from '../cortex/cortex';
 import { cortexProvider } from '../cortex/provider';
 import { parseCoderTokens, type CoderAuth } from '../cortex/openai';
@@ -34,6 +35,7 @@ export interface Runtime {
   pool: OllamaPool | null;
   /** The GPU pool. Absent when LLM_CORTEX_LANES is unset, and the gateway keeps its one Ollama lane. */
   cortex?: Cortex;
+  later: LaterQueue;
   coderAuth: CoderAuth;
   /** The hosted batch lane. Absent when LLM_ANTHROPIC_ENABLED is off. */
   batcher?: Batcher;
@@ -123,7 +125,9 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
     const stopLinks = links.start();
     const stopCortex = cortex ? cortex.start() : () => {};
     const stopEmitter = emitter ? emitter.start() : () => {};
+    const draining = setInterval(() => void later.drain(), 15_000);
     return () => {
+      clearInterval(draining);
       stopKeys();
       stopLinks();
       stopCortex();
@@ -133,7 +137,9 @@ export async function getLlm(env: NodeJS.ProcessEnv = process.env): Promise<Runt
   const batcher = enabled ? new Batcher({ getKey: holder.get, setups: providers, tracker, capUsd, effort: env.LLM_ANTHROPIC_EFFORT || 'low' }) : undefined;
   const live = new Set((env.LLM_RENDER_LIVE_CALLERS ?? 'kuma-triage').split(',').map((s) => s.trim()).filter(Boolean));
   const renderMode = cortex ? { active: () => cortex!.renderingAll(), live } : undefined;
-  rt = { gateway: new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd, renderMode }), tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start };
+  const gateway = new Gateway({ providers, tracker, hostedMonthlyCapUsd: capUsd, renderMode });
+  const later = new LaterQueue({ ask: (req) => gateway.ask(req), held: () => cortex?.renderingAll() ?? false, path: env.LLM_QUEUE_DB || undefined });
+  rt = { later, gateway, tracker, holder, links, pool, batcher, cortex, coderAuth, capUsd, emitter, start };
   if (cortex) cortex.onSlots = () => rt!.gateway.kick('ollama');
   return rt;
 }
