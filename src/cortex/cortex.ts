@@ -254,8 +254,8 @@ export class Cortex {
     if (!this.allUntil) return;
     this.ending = true;
     const answer = await this.tellRenderer(0);
-    // A new render mode may have started meanwhile. An unheard cancel waits for the last renewal to lapse.
-    if (!this.ending || (answer === 'none' && this.now() < this.relayLeaseUntil)) return;
+    // A new render mode may have started meanwhile. A cancel the relay did not take waits for the last renewal to lapse.
+    if (!this.ending || (answer !== 'ok' && this.now() < this.relayLeaseUntil)) return;
     this.allUntil = 0;
     this.ending = false;
     this.onSlots?.();

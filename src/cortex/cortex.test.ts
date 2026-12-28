@@ -867,4 +867,18 @@ describe('render mode', () => {
     expect(up.calls).toContain('POST http://r:8530/all?minutes=0');
     stopUp();
   });
+
+  test('a cancel the relay answers with an error waits for the last renewal to lapse', async () => {
+    let t = 1_000_000;
+    let broken = false;
+    const fetchImpl = (async (url: string) => (broken && url.includes('/all?') ? new Response('no', { status: 500 }) : Response.json({ holds: [], models: [] }))) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, now: () => t, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    await cortex.renderAll(60);
+    broken = true;
+    await cortex.endRenderAll();
+    expect(cortex.renderingAll()).toBe(true);
+    t += 120_000;
+    await cortex.readHolds();
+    expect(cortex.renderingAll()).toBe(false);
+  });
 });
