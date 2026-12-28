@@ -825,4 +825,46 @@ describe('render mode', () => {
     await m.cortex.readHolds();
     expect(m.cortex.renderingAll()).toBe(false);
   });
+
+  test('a renewal already on its way cannot outlive the cancel', async () => {
+    const sent: string[] = [];
+    let release = () => {};
+    let slow = false;
+    const fetchImpl = (async (url: string) => {
+      if (url.includes('/all?')) {
+        if (slow && url.endsWith('=2')) await new Promise<void>((r) => (release = r));
+        sent.push(url.slice(url.indexOf('minutes=')));
+      }
+      return Response.json({ holds: [], models: [] });
+    }) as unknown as typeof fetch;
+    const cortex = new Cortex(lanes(), { fetchImpl, render: { statusUrl: 'http://r:8530/holds', lanes: ['b'] } });
+    await cortex.renderAll(60);
+    slow = true;
+    const poll = cortex.readHolds();
+    await Bun.sleep(1);
+    const off = cortex.endRenderAll();
+    release();
+    await Promise.all([poll, off]);
+    expect(sent.at(-1)).toBe('minutes=0');
+    expect(cortex.renderingAll()).toBe(false);
+  });
+
+  test('after a restart, local work waits until the relay has let go', async () => {
+    const down = make();
+    down.down();
+    const stop = down.cortex.start();
+    await Bun.sleep(1);
+    expect(down.cortex.renderingAll()).toBe(true);
+    down.tick(120_000);
+    await down.cortex.readHolds();
+    expect(down.cortex.renderingAll()).toBe(false);
+    stop();
+
+    const up = make();
+    const stopUp = up.cortex.start();
+    await Bun.sleep(1);
+    expect(up.cortex.renderingAll()).toBe(false);
+    expect(up.calls).toContain('POST http://r:8530/all?minutes=0');
+    stopUp();
+  });
 });

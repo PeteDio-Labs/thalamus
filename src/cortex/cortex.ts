@@ -146,6 +146,8 @@ export class Cortex {
   private ending = false;
   /** The latest time the relay may still honor a renewal. */
   private relayLeaseUntil = 0;
+  /** Renewals and cancels reach the relay one at a time, in the order they were asked for. */
+  private telling: Promise<unknown> = Promise.resolve();
   private allHeardAt = 0;
   /** Set by the runtime: a hold that ends frees slots, and calls already waiting must start. */
   onSlots?: () => void;
@@ -251,23 +253,29 @@ export class Cortex {
   async endRenderAll(): Promise<void> {
     if (!this.allUntil) return;
     this.ending = true;
-    const released = await this.tellRenderer(0);
+    const answer = await this.tellRenderer(0);
     // A new render mode may have started meanwhile. An unheard cancel waits for the last renewal to lapse.
-    if (!this.ending || (!released && this.now() < this.relayLeaseUntil)) return;
+    if (!this.ending || (answer === 'none' && this.now() < this.relayLeaseUntil)) return;
     this.allUntil = 0;
     this.ending = false;
     this.onSlots?.();
   }
 
   /** The renderer lets a spare card (the one that stays on Qwen) take frames only while this is renewed. */
-  private async tellRenderer(minutes: number): Promise<boolean> {
-    if (!this.o.render) return true;
-    const r = await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
-    // A relay that answers no means the spare card never joins, so the status says it.
-    if (r) this.spareRefused = !r.ok;
-    // No answer may still mean the renewal arrived.
-    if (minutes && (!r || r.ok)) this.relayLeaseUntil = this.now() + minutes * 60_000;
-    return !!r?.ok;
+  private tellRenderer(minutes: number): Promise<'ok' | 'refused' | 'none'> {
+    const send = async () => {
+      // A renewal that waited behind a cancel is out of date.
+      if (!this.o.render || (minutes && (this.ending || !this.allUntil))) return 'ok' as const;
+      const r = await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
+      // A relay that answers no means the spare card never joins, so the status says it.
+      if (r) this.spareRefused = !r.ok;
+      // No answer may still mean the renewal arrived.
+      if (minutes && (!r || r.ok)) this.relayLeaseUntil = this.now() + minutes * 60_000;
+      return !r ? ('none' as const) : r.ok ? ('ok' as const) : ('refused' as const);
+    };
+    const sent = this.telling.then(send, send);
+    this.telling = sent;
+    return sent;
   }
 
   /** A chat request ran on this lane, so an away lane needs emptying again. */
@@ -423,6 +431,13 @@ export class Cortex {
   start(): () => void {
     const every = this.o.probeMs ?? 15_000;
     const holds = () => this.readHolds().then(() => this.onSlots?.());
+    // A restart forgets a render mode the relay may still honor. Local work waits until the relay has let go.
+    if (this.o.render) {
+      this.allUntil = 1;
+      this.ending = true;
+      this.relayLeaseUntil = this.now() + 2 * 60_000;
+      void this.endRenderAll();
+    }
     void this.probe().then(holds);
     const t = setInterval(() => void this.probe().then(() => this.tick()).then(holds), every);
     return () => clearInterval(t);
@@ -434,7 +449,7 @@ export class Cortex {
       mode: this.mode(),
       imaging: this.imaging,
       renderHolds: [...this.held()],
-      renderAllUntil: this.renderingAll() ? new Date(this.allUntil).toISOString() : null,
+      renderAllUntil: this.renderingAll() && !this.ending ? new Date(this.allUntil).toISOString() : null,
       renderSpareRefused: this.renderingAll() && this.spareRefused,
       away: [...this.held()].filter((id) => this.away.has(id)),
       coderInflight: this.inflight,
