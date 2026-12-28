@@ -141,6 +141,7 @@ A request to `POST /v1/chat/completions` opens a coding lease. The lease stays o
 
 - A local call from a caller in `LLM_RENDER_LIVE_CALLERS` (default `kuma-triage`) goes to Haiku. A tool loop or a JSON schema cannot.
 - Every other local call, and the coder route, answers 503 with `deferred:`, and its caller runs it again after the render. A caller that sends `later: true` is queued in place of that.
+- A call with `"now": true` borrows the spare card for itself. The renderer leaves that card, Qwen loads on it and answers, and the card rejoins 3 minutes after the last such call. Expect about 30 s for the first one. With no card to borrow, it answers `deferred:`.
 - Embeddings and speech to text run as usual.
 - The mode ends after its minutes, after 15 minutes with no frame finished, after 5 minutes with no answer from the renderer, or on `auto`.
 - Local calls stay deferred until the renderer takes the cancel, or its last two-minute renewal lapses. A restarted gateway cancels first, for the same reason.

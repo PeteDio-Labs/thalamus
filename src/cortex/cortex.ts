@@ -52,6 +52,8 @@ export interface Candidate {
 export interface CortexOptions {
   idleMs?: number;
   probeMs?: number;
+  /** How often `lend` asks whether the renderer has left the card. */
+  lendPollMs?: number;
   now?: () => number;
   fetchImpl?: typeof fetch;
   render?: RenderConfig;
@@ -74,6 +76,10 @@ const HOLD_TTL_MS = 60_000;
 export const RENDER_IDLE_MS = 15 * 60_000;
 /** And after this long with no answer from the renderer. */
 export const RENDER_LOST_MS = 5 * 60_000;
+/** A card lent back for a `now` call stays lent this long after the last one, so a burst pays one model load. */
+export const LEND_IDLE_MS = 3 * 60_000;
+/** How long a `now` call waits for the renderer to stop on the card. */
+const LEND_WAIT_MS = 30_000;
 
 /** Parse LLM_RENDER_STATUS_URL and LLM_RENDER_LANES. Both unset is off. One alone, or lanes that would leave Qwen no card, stops startup. */
 export function parseRender(url: string | undefined, raw: string | undefined, lanes: LaneConfig[]): RenderConfig | undefined {
@@ -146,6 +152,10 @@ export class Cortex {
   private ending = false;
   /** The latest time the relay may still honor a renewal. */
   private relayLeaseUntil = 0;
+  /** `now` calls on the lent card, and how long it stays lent after them. */
+  private lentCalls = 0;
+  private lentUntil = 0;
+  private lentFree = '';
   /** Renewals and cancels reach the relay one at a time, in the order they were asked for. */
   private telling: Promise<unknown> = Promise.resolve();
   private allHeardAt = 0;
@@ -222,7 +232,7 @@ export class Cortex {
 
   /** The lanes a render holds now. Empty once the last good read is too old. */
   held(): Set<string> {
-    if (this.renderingAll()) return new Set(this.lanes.map((l) => l.id));
+    if (this.renderingAll()) return new Set(this.lanes.map((l) => l.id).filter((id) => id !== this.lent() || id !== this.lentFree));
     return this.holdsUntil > this.now() ? this.holds : new Set();
   }
 
@@ -236,6 +246,49 @@ export class Cortex {
     return this.allUntil !== 0;
   }
 
+  /** The card lent back to Qwen, or "" for none. It is the one a normal render leaves alone. */
+  private lent(): string {
+    if (!this.renderingAll() || this.ending || (!this.lentCalls && this.lentUntil <= this.now())) return '';
+    return this.lanes.find((l) => !this.o.render?.lanes.includes(l.id) && l.models.short)?.id ?? '';
+  }
+
+  /**
+   * Take one card out of the render for a call that cannot wait. Resolves once the renderer has left it, with the
+   * lane to pin and the call to make when done. Null when there is no card to lend or the renderer keeps it.
+   */
+  async lend(): Promise<{ lane: string; done: () => void } | null> {
+    const render = this.o.render;
+    if (!render) return null;
+    let done = false;
+    const release = () => {
+      if (done) return;
+      done = true;
+      this.lentCalls--;
+      this.lentUntil = this.now() + LEND_IDLE_MS;
+    };
+    this.lentCalls++;
+    const lane = this.lent();
+    if (!lane) {
+      this.lentCalls--;
+      return null;
+    }
+    if ((await this.tellRenderer(2)) === 'ok') {
+      for (const until = this.now() + LEND_WAIT_MS; this.lentFree !== lane && this.now() <= until && this.lent() === lane; ) {
+        const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
+        const holds = r?.ok ? ((await r.json().catch(() => null)) as { holds?: unknown } | null)?.holds : null;
+        if (Array.isArray(holds) && !holds.includes(lane)) this.lentFree = lane;
+        else await new Promise((res) => setTimeout(res, this.o.lendPollMs ?? 2000));
+      }
+    }
+    if (this.lentFree !== lane || this.lent() !== lane) {
+      release();
+      this.lentUntil = 0;
+      return null;
+    }
+    this.onSlots?.();
+    return { lane, done: release };
+  }
+
   /** Give every card to the renderer for up to `minutes`. False when no renderer is configured. */
   async renderAll(minutes: number): Promise<boolean> {
     if (!this.o.render) return false;
@@ -243,6 +296,8 @@ export class Cortex {
     this.allUntil = t + minutes * 60_000;
     this.allBusyAt = this.allHeardAt = t;
     this.ending = false;
+    this.lentUntil = 0;
+    this.lentFree = '';
     // A coding override would keep the coder model on a card the render needs.
     this.override = null;
     this.progress = undefined;
@@ -266,7 +321,9 @@ export class Cortex {
     const send = async () => {
       // A renewal that waited behind a cancel is out of date.
       if (!this.o.render || (minutes && (this.ending || !this.allUntil))) return 'ok' as const;
-      const r = await this.f(new URL(`/all?minutes=${minutes}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
+      const lent = minutes ? this.lent() : '';
+      if (minutes && !lent) this.lentFree = ''; // the renderer may take the card back from here on
+      const r = await this.f(new URL(`/all?minutes=${minutes}${lent ? `&lend=${lent}` : ''}`, this.o.render.statusUrl).toString(), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500) }).catch(() => null);
       // A relay that answers no means the spare card never joins, so the status says it.
       if (r) this.spareRefused = !r.ok;
       // No answer may still mean the renewal arrived.
@@ -300,7 +357,8 @@ export class Cortex {
     if (this.renderingAll()) {
       if (!this.ending && this.now() < this.allUntil) await this.tellRenderer(2);
       // Every chat model goes, with no free card kept back: calls wait or go hosted while this is on.
-      await Promise.all(this.lanes.map((l) => this.unloadChat(l).catch(() => false)));
+      if (!this.lent()) this.lentFree = '';
+      await Promise.all(this.lanes.filter((l) => l.id !== this.lent()).map((l) => this.unloadChat(l).catch(() => false)));
     }
     try {
       const r = await this.f(render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });

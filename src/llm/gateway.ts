@@ -41,7 +41,7 @@ export interface GatewayOptions {
   hostedMonthlyCapUsd: number;
   now?: () => Date;
   /** Render mode: while `active`, a local call from a `live` caller goes to Haiku and every other one is deferred. */
-  renderMode?: { active: () => boolean; live: ReadonlySet<string> };
+  renderMode?: { active: () => boolean; live: ReadonlySet<string>; lend?: () => Promise<{ lane: string; done: () => void } | null> };
 }
 
 /** A chat's messages as the system and prompt that a hosted call takes. */
@@ -140,7 +140,20 @@ export class Gateway {
     if ('error' in applied) return finish('error', { error: applied.error });
     // Read twice: on the way in, and again when a call that waited in the queue gets its turn.
     const turnedAway = (): Promise<AskResult> | AskResult | null => {
-      if (req.provider !== 'ollama' || !this.o.renderMode?.active()) return null;
+      if (req.provider !== 'ollama' || req.lent || !this.o.renderMode?.active()) return null;
+      const waits = () => finish('error', { error: `${DEFERRED} the lab is rendering; run this again after the render` });
+      // A `now` call borrows the spare card, pinned there, and hands it back when it ends.
+      const { lend } = this.o.renderMode;
+      if (req.now && lend) {
+        return lend().then(async (card) => {
+          if (!card) return waits();
+          try {
+            return await this.attempt({ ...input, lane: card.lane, lent: true }, retry);
+          } finally {
+            card.done();
+          }
+        });
+      }
       // A tool loop or a JSON schema needs the local model, so it waits too. A chat with no tools is one prompt.
       if (this.o.renderMode.live.has(req.caller) && !req.chat?.tools?.length && typeof req.chat?.format !== 'object' && !req.jsonSchema && this.o.providers.haiku) {
         const hosted: LlmRequest = { ...input, provider: 'haiku', lane: undefined, numCtx: undefined, ...(input.chat ? flatten(input.chat.messages) : {}) };
@@ -148,7 +161,7 @@ export class Gateway {
         // The local model enforces `format`. Haiku is asked for it, and anything else counts as a failed call.
         return this.attempt({ ...hosted, jsonOnly: true, system: `${hosted.system ?? ''}\n\nAnswer with one JSON object and nothing else.` }, retry);
       }
-      return finish('error', { error: `${DEFERRED} the lab is rendering; run this again after the render` });
+      return waits();
     };
     const away = turnedAway();
     if (away) return away;
@@ -166,14 +179,25 @@ export class Gateway {
       return await q.add(req.priority ?? 5, async () => {
         const started = Date.now();
         const queueMs = started - enqueued;
-        const late = turnedAway();
-        if (late) return late;
+        // Render mode can start while a call waits. A `now` call borrows the card inside its own turn: queueing a second
+        // time would wait for the slot it holds.
+        let run = req;
+        let card: { lane: string; done: () => void } | null = null;
+        const { renderMode } = this.o;
+        if (req.now && !req.lent && req.provider === 'ollama' && renderMode?.active() && renderMode.lend) {
+          card = await renderMode.lend();
+          if (!card) return finish('error', { queueMs, error: `${DEFERRED} the lab is rendering; run this again after the render` });
+          run = { ...req, lane: card.lane, lent: true };
+        } else {
+          const late = turnedAway();
+          if (late) return late;
+        }
         // Requests queued before any of them spent anything all passed the first check, so check again at run time.
         if (overCap()) return finish('budget_blocked', { queueMs, ...capError });
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), req.timeoutMs ?? setup.timeoutMs);
         try {
-          const r = await setup.call(req, ac.signal);
+          const r = await setup.call(run, ac.signal);
           const cacheRead = r.cacheReadTokens ?? 0;
           const cacheWrite = r.cacheWriteTokens ?? 0;
           const cost = costUsd(setup, r.tokensIn, r.tokensOut, cacheRead, cacheWrite);
@@ -194,6 +218,7 @@ export class Gateway {
           return finish(timedOut ? 'timeout' : 'error', { queueMs, latencyMs: Date.now() - started, ...((e as { lane?: string }).lane ? { lane: (e as { lane: string }).lane } : {}), ...((e as { hops?: string[] }).hops ? { hops: (e as { hops: string[] }).hops } : {}), ...billed, error: timedOut ? `no answer in ${req.timeoutMs ?? setup.timeoutMs} ms` : (e as Error).message.slice(0, 200) });
         } finally {
           clearTimeout(timer);
+          card?.done();
         }
       });
     } catch (e) {

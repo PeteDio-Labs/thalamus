@@ -32,7 +32,7 @@ export interface Llm {
   coderAuth?: CoderAuth;
 }
 
-const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema", "later"]);
+const FIELDS = new Set(["caller", "provider", "system", "prompt", "requestId", "priority", "maxTokens", "lane", "numCtx", "job", "idempotent", "jsonSchema", "later", "now"]);
 const CALLER = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /**
@@ -64,6 +64,7 @@ function callerFor(id: Identity, bodyCaller: unknown, callers?: CallerAuth): { c
 function jobFields(b: Record<string, unknown>, schema: boolean): Response | null {
   if (b.job !== undefined && (typeof b.job !== "string" || !JOB_NAME.test(b.job))) return Response.json({ error: "job must be a class name such as cortex/fast" }, { status: 400 });
   if (b.idempotent !== undefined && typeof b.idempotent !== "boolean") return Response.json({ error: "idempotent must be true or false" }, { status: 400 });
+  if (b.now !== undefined && typeof b.now !== "boolean") return Response.json({ error: "now must be true or false" }, { status: 400 });
   if (schema && b.jsonSchema !== undefined && (!b.jsonSchema || typeof b.jsonSchema !== "object" || Array.isArray(b.jsonSchema) || JSON.stringify(b.jsonSchema).length > 20_000)) return Response.json({ error: "jsonSchema must be an object under 20 KB" }, { status: 400 });
   return null;
 }
@@ -98,12 +99,14 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   const bad = jobFields(b, true);
   if (bad) return bad;
   if (b.later !== undefined && typeof b.later !== "boolean") return Response.json({ error: "later must be true or false" }, { status: 400 });
+  if (b.later && b.now) return Response.json({ error: "a job is for now or for later" }, { status: 400 });
   if (b.later && (b.provider !== "ollama" || !llm.later)) return Response.json({ error: "later applies to ollama only" }, { status: 400 });
   const call: LlmRequest = {
     caller: who.caller,
     provider: b.provider,
     job: b.job as string | undefined,
     idempotent: b.idempotent as boolean | undefined,
+    now: b.now as boolean | undefined,
     jsonSchema: b.jsonSchema as Record<string, unknown> | undefined,
     prompt: b.prompt,
     lane: b.lane as string | undefined,
@@ -123,7 +126,7 @@ export async function handleAsk(req: Request, llm: Llm): Promise<Response> {
   return Response.json({ ok: r.ok, text: r.text, record: r.record }, { status: r.ok ? 200 : deferred ? 503 : r.record.result === "budget_blocked" ? 429 : 502, headers: { ...traceHeaders(r.record.traceId), ...(deferred ? { "retry-after": "600" } : {}) } });
 }
 
-const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent"]);
+const CHAT_FIELDS = new Set(["caller", "messages", "tools", "format", "numCtx", "requestId", "priority", "maxTokens", "job", "idempotent", "now"]);
 const CHAT_MAX_BYTES = 200_000;
 
 /**
@@ -165,6 +168,7 @@ export async function handleChat(req: Request, llm: Llm): Promise<Response> {
     provider: "ollama",
     job: b.job as string | undefined,
     idempotent: b.idempotent as boolean | undefined,
+    now: b.now as boolean | undefined,
     prompt: "",
     requestId: b.requestId as string | undefined,
     traceId: traceFrom(req),

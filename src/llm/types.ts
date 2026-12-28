@@ -29,6 +29,10 @@ export interface LlmRequest {
   idempotent?: boolean;
   /** Ollama only: a JSON schema the reply must follow, passed through as Ollama's `format`. */
   jsonSchema?: Record<string, unknown>;
+  /** Ollama only: in render mode, borrow the spare card for this call instead of waiting for the render to end. */
+  now?: boolean;
+  /** Set by the gateway once the card is borrowed. */
+  lent?: boolean;
   /** Set by the gateway on a hosted stand-in for a `format: "json"` chat: the answer is one JSON object or the call fails. */
   jsonOnly?: boolean;
   /** A chat-shaped request (Ollama only): messages, tools and a JSON format. When set, `prompt` is ignored. */
