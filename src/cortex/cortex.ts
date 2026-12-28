@@ -216,7 +216,8 @@ export class Cortex {
 
   /** The lanes a render holds now. Empty once the last good read is too old. */
   held(): Set<string> {
-    if (this.renderingAll()) return new Set(this.lanes.map((l) => l.id));
+    // Until the teardown has told the relay, the spare card may still be rendering.
+    if (this.allUntil) return new Set(this.lanes.map((l) => l.id));
     return this.holdsUntil > this.now() ? this.holds : new Set();
   }
 
@@ -244,8 +245,9 @@ export class Cortex {
 
   async endRenderAll(): Promise<void> {
     if (!this.allUntil) return;
-    this.allUntil = 0;
+    this.allUntil = 1; // over, so no poll renews it, but the cards stay held until the relay has heard
     await this.tellRenderer(0);
+    if (this.allUntil === 1) this.allUntil = 0; // a new render mode may have started meanwhile
     this.onSlots?.();
   }
 
@@ -270,7 +272,7 @@ export class Cortex {
   async readHolds(): Promise<void> {
     await this.pollRenderer();
     // Judged after the read, so a card that started since the last one counts.
-    if (this.renderingAll() && (this.now() - this.allHeardAt > RENDER_LOST_MS || this.now() - this.allBusyAt > RENDER_IDLE_MS)) await this.endRenderAll();
+    if (this.allUntil && (!this.renderingAll() || this.now() - this.allHeardAt > RENDER_LOST_MS || this.now() - this.allBusyAt > RENDER_IDLE_MS)) await this.endRenderAll();
   }
 
   private async pollRenderer(): Promise<void> {
@@ -323,7 +325,7 @@ export class Cortex {
       for (const m of models) {
         // Read after the await: a coder request wins over a render, so the coder stays while one runs (a forced
         // `normal` does not end it) or its lease is open.
-        const coding = this.inflight > 0 || this.mode() === 'coding';
+        const coding = this.inflight > 0 || (!this.renderingAll() && this.mode() === 'coding'); // render mode ends an idle lease
         const chat = [lane.models.short, lane.models.long, coding ? undefined : lane.models.coder];
         if (typeof m.name !== 'string' || !chat.includes(m.name)) continue;
         const r = await this.f(`${lane.url}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(5000) });

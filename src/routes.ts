@@ -188,8 +188,8 @@ export function handleCortexStatus(req: Request, llm: Llm): Response {
   return Response.json(llm.cortex!.status());
 }
 
-/** Who queued a job: the token's caller, or "shared" for the legacy token. */
-const ownerOf = (id: Identity): string => (id.kind === "legacy" ? "shared" : id.caller);
+/** Who queued a job. Tagged, so no caller's name can match the legacy token. */
+const ownerOf = (id: Identity): string => (id.kind === "legacy" ? "legacy" : `caller:${id.caller}`);
 
 /** GET /v1/queue lists the jobs left for later, without prompts or answers. GET /v1/queue/<id> gives its owner the answer. */
 export function handleQueue(req: Request, llm: Llm, jobId?: string): Response {

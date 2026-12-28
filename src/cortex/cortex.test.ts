@@ -787,4 +787,27 @@ describe('render mode', () => {
     await m.cortex.readHolds();
     expect(m.cortex.renderingAll()).toBe(false);
   });
+
+  test('the limit tells the renderer before the spare card goes back', async () => {
+    const m = make();
+    await m.cortex.renderAll(1);
+    m.tick(60_001);
+    expect([...m.cortex.held()].sort()).toEqual(['a', 'b']);
+    await m.cortex.readHolds();
+    expect(m.calls).toContain('POST http://r:8530/all?minutes=0');
+    expect([...m.cortex.held()]).toEqual([]);
+  });
+
+  test('a coder that just finished does not keep its model on a card', async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/generate')) calls.push(String(init?.body));
+      return Response.json(url.endsWith('/api/ps') ? { models: [{ name: 'c' }] } : { holds: [] });
+    }) as unknown as typeof fetch;
+    const lanes = parseLanes(JSON.stringify([{ id: 'a', url: 'http://a:1', role: 'floor', models: { short: 'm', coder: 'c' } }]));
+    const cortex = new Cortex(lanes, { fetchImpl, render: { statusUrl: 'http://r:8530/holds', lanes: [] } });
+    cortex.begin()();
+    await cortex.renderAll(60);
+    expect(calls.some((b) => b.includes('"c"'))).toBe(true);
+  });
 });
