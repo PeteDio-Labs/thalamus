@@ -501,6 +501,24 @@ export class Cortex {
     return () => clearInterval(t);
   }
 
+  /**
+   * The render as a person asks about it (PET-1389): the mode, the held cards and the relay's job, read from the relay
+   * now. A relay that does not answer is `unreachable`, never an empty job.
+   */
+  async renderView() {
+    const s = this.status();
+    const view = { renderMode: s.renderAllUntil !== null, renderAllUntil: s.renderAllUntil, cards: s.renderHolds };
+    if (!this.o.render) return { ...view, relay: 'none' as const, job: null };
+    try {
+      const r = await this.f(this.o.render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
+      if (!r.ok) return { ...view, relay: 'unreachable' as const, job: null };
+      const { job } = (await r.json()) as { job?: unknown };
+      return { ...view, relay: 'ok' as const, job: renderJob(job) };
+    } catch {
+      return { ...view, relay: 'unreachable' as const, job: null };
+    }
+  }
+
   status() {
     const t = this.now();
     return {
@@ -517,6 +535,20 @@ export class Cortex {
       lanes: this.lanes.map((l) => ({ ...l, health: this.health.get(l.id) })),
     };
   }
+}
+
+export interface RenderJob {
+  id: string;
+  done: number;
+  total: number;
+  secondsLeft?: number;
+}
+
+/** The relay's job, or null when it holds none or is an older relay that does not say. */
+function renderJob(j: unknown): RenderJob | null {
+  const x = (j ?? {}) as Partial<Record<keyof RenderJob, unknown>>;
+  if (typeof x.id !== 'string' || typeof x.done !== 'number' || typeof x.total !== 'number') return null;
+  return { id: x.id, done: x.done, total: x.total, ...(typeof x.secondsLeft === 'number' ? { secondsLeft: x.secondsLeft } : {}) };
 }
 
 const NEVER_SENT = /ConnectionRefused|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|FailedToOpenSocket|Unable to connect/i;

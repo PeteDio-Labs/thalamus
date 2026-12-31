@@ -192,6 +192,16 @@ export function handleCortexStatus(req: Request, llm: Llm): Response {
   return Response.json(llm.cortex!.status());
 }
 
+/** GET /v1/render. One read for "how far is the render": `/render status` and the lab MCP both use it. Same bearer as /v1/ask. */
+export async function handleRender(req: Request, llm: Llm): Promise<Response> {
+  const id = authenticate(req, llm);
+  if (!id) return Response.json({ error: "unauthorized" }, { status: 401 });
+  noteShared(llm, id, "/v1/render");
+  const jobs = llm.later?.list() ?? [];
+  const count = (status: string) => jobs.filter((j) => j.status === status).length;
+  return Response.json({ ...(await llm.cortex!.renderView()), queue: llm.later ? { waiting: count("waiting"), running: count("running") } : null });
+}
+
 /** Who queued a job. Tagged, so no caller's name can match the legacy token. */
 const ownerOf = (id: Identity): string => (id.kind === "legacy" ? "legacy" : `caller:${id.caller}`);
 
