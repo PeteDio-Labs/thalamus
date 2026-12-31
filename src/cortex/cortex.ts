@@ -507,13 +507,16 @@ export class Cortex {
    */
   async renderView() {
     const s = this.status();
-    const view = { renderMode: s.renderAllUntil !== null, renderAllUntil: s.renderAllUntil, cards: s.renderHolds };
+    // A card away for a test is held from Qwen but draws no frame.
+    const view = { renderMode: s.renderAllUntil !== null, renderAllUntil: s.renderAllUntil, cards: s.renderHolds.filter((id) => !s.away.includes(id)) };
     if (!this.o.render) return { ...view, relay: 'none' as const, job: null };
     try {
       const r = await this.f(this.o.render.statusUrl, { redirect: 'error', signal: AbortSignal.timeout(2500) });
       if (!r.ok) return { ...view, relay: 'unreachable' as const, job: null };
-      const { job } = (await r.json()) as { job?: unknown };
-      return { ...view, relay: 'ok' as const, job: renderJob(job) };
+      const body = (await r.json()) as { job?: unknown };
+      // An older relay sends no `job` at all. That is unknown, not "no job".
+      if (!('job' in body)) return { ...view, relay: 'old' as const, job: null };
+      return { ...view, relay: 'ok' as const, job: renderJob(body.job) };
     } catch {
       return { ...view, relay: 'unreachable' as const, job: null };
     }
